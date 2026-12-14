@@ -1,12 +1,12 @@
 'use strict';
 const player = tank(false),
-  foes = Array.from({ length: 5 }, () => tank(true)),
+  foes = Array.from({ length: 8 }, () => tank(true)),
   units = [player, ...foes];
 const keys = new Set(),
   rounds = [],
   particles = [];
 const cooldown = 1.65,
-  radius = 94;
+  radarScale = 197 / 200;
 let active = false,
   dirty = true,
   quality = 1;
@@ -173,11 +173,7 @@ function distance(a, b) {
 }
 function blocked(x, z, unit) {
   const p = { x, z };
-  return (
-    hypot(x, z) > radius ||
-    obstacles.some((o) => distance(p, o) < o.r + 2) ||
-    units.some((u) => u !== unit && u.hp > 0 && distance(p, u) < 5.3)
-  );
+  return terrainBlocked(x, z) || units.some((u) => u !== unit && u.hp > 0 && distance(p, u) < 5.3);
 }
 function pose(u) {
   const { x, z, angle, body } = u;
@@ -195,12 +191,15 @@ function reset() {
   clearPrints();
   units.forEach((u) => (u.hp = 0));
   [
-    [0, 52, -0.28],
-    [-10, -6, 2],
-    [18, 13, 2.7],
-    [37, -27, 3.5],
-    [-51, -49, 1.9],
-    [-55, 4, 1.4],
+    [0, 57, 0],
+    [-14, -44, 2.8],
+    [22, 35, -1.9],
+    [-141, 106, 1],
+    [355, -158, -2.8],
+    [-360, -275, 2.2],
+    [648, 392, -1.1],
+    [-625, 560, 0.35],
+    [70, -735, 2.94],
   ].forEach(([x, z, angle], i) => {
     const u = units[i];
     if (blocked(x, z, u)) {
@@ -216,6 +215,9 @@ function reset() {
       z,
       angle,
       bearing: i ? angle : 0,
+      nextRoute: 0,
+      orbit: 1,
+      avoidUntil: 0,
       hp: 100,
       speed: 0,
       wait: i ? 9 + i * 2 : 0,
@@ -294,6 +296,7 @@ function stop(state) {
   mode = state;
   repairTime = 0;
   keys.clear();
+  $('atlas').hidden = true;
   trigger = false;
   audio?.suspend();
   if (document.pointerLockElement) document.exitPointerLock();
@@ -301,7 +304,13 @@ function stop(state) {
   $('resume').hidden = state !== 'paused';
   $('headline').textContent = { paused: '战斗暂停', victory: '山谷已占领', defeat: '战车被击毁' }[state];
   $('result').textContent =
-    '已击毁 ' + foes.filter((u) => !u.hp).length + ' / 5　 ·　 整车耐久 ' + player.hp + '%';
+    '已击毁 ' +
+    foes.filter((u) => !u.hp).length +
+    ' / ' +
+    foes.length +
+    '　 ·　 整车耐久 ' +
+    player.hp +
+    '%';
 }
 function capture() {
   if (document.pointerLockElement) return;
@@ -327,6 +336,15 @@ $('restart').onclick = () => {
   resume();
 };
 addEventListener('keydown', (e) => {
+  if (e.code === 'Tab' && mode === 'play') {
+    trigger = false;
+    e.preventDefault();
+    if (!e.repeat) {
+      $('atlas').hidden = false;
+      drawAtlas();
+    }
+    return;
+  }
   if (e.repeat) return;
   if (['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(e.code)) repairTime = 0;
   if (e.code === 'KeyM') toggleAudio();
@@ -340,6 +358,7 @@ addEventListener('keydown', (e) => {
   }
 });
 addEventListener('keyup', (e) => {
+  if (e.code === 'Tab') $('atlas').hidden = true;
   keys.delete(e.code);
   if (e.code === 'KeyR') repairTime = 0;
 });
@@ -362,7 +381,7 @@ function toggleScope() {
 }
 $('world').addEventListener('contextmenu', (e) => e.preventDefault());
 $('world').addEventListener('mousedown', (e) => {
-  if (mode !== 'play' || (e.button !== 0 && e.button !== 2)) return;
+  if (!$('atlas').hidden || mode !== 'play' || (e.button !== 0 && e.button !== 2)) return;
   e.preventDefault();
   enableAudio();
   capture();
@@ -388,7 +407,8 @@ function limitView() {
   }
 }
 document.addEventListener('mousemove', (e) => {
-  if (mode !== 'play' || (!document.pointerLockElement && e.target !== $('world'))) return;
+  if (!$('atlas').hidden || mode !== 'play' || (!document.pointerLockElement && e.target !== $('world')))
+    return;
   dirty = true;
   const scale = (normalSensitivity * aimFactor[player.wear.gun]) / (scoped ? magnification : 1);
   const dy = clamp(e.movementY, -90, 90) * 0.0017 * scale;
@@ -405,11 +425,16 @@ function drive(u, dt) {
   if (!blocked(x, z, u)) {
     u.x = x;
     u.z = z;
-  } else if (!blocked(x, u.z, u)) u.x = x;
-  else if (!blocked(u.x, z, u)) u.z = z;
+  } else if (abs(x - u.x) > 0.0001 && !blocked(x, u.z, u)) u.x = x;
+  else if (abs(z - u.z) > 0.0001 && !blocked(u.x, z, u)) u.z = z;
   else {
     u.speed = 0;
-    if (!u.enemy) $('alert').textContent = hypot(x, z) > radius ? '已到达战区边界' : '前方受阻';
+    if (!u.enemy)
+      $('alert').textContent = outOfBounds(x, z)
+        ? '已到达战区边界'
+        : inRiver(x, z)
+          ? '河道阻隔 · 请从桥梁通行'
+          : '前方受阻';
   }
   updateTreads(u);
   if (abs(u.speed) > 2 && Math.random() < dt * 12) {
@@ -431,12 +456,13 @@ function steer(dt) {
     yaw += wrap(p.angle - yaw) * (1 - Math.exp(-1.45 * dt));
   p.speed += ((key('W') * 13 - key('S') * 8) * movement - p.speed) * (1 - Math.exp(-dt * 3));
   if (!movement) p.speed = 0;
-  $('alert').textContent = '';
+  $('alert').textContent = max(abs(p.x), abs(p.z)) > 970 ? '接近战区边界' : '';
   const oldX = p.x,
     oldZ = p.z,
     oldHeight = p.body.position.y;
   drive(p, dt);
   pose(p);
+  streamWorld(p, dt);
   const moved = hypot(p.x - oldX, p.z - oldZ);
   travelPhase += moved * 1.18;
   const bumps = sin(travelPhase) * 0.008 + sin(travelPhase * 2.34) * 0.003;
@@ -484,6 +510,7 @@ function chaseCamera(p) {
     p.body.position.y + 2 + (lift - 2) * fraction,
     p.z + dz * fraction,
   );
+  camera.position.y = max(camera.position.y, ground(camera.position.x, camera.position.z) + 1.3);
   camera.rotation.set(-pitch + recoil * 0.028, -yaw, 0, 'YXZ');
 }
 function targetRange() {
@@ -543,10 +570,33 @@ function enemyAI(u, dt, i) {
   const maxTurn = dt * traverseSpeed * rotationFactor[u.wear.turret];
   u.bearing += clamp(wrap(wanted - u.bearing), -maxTurn, maxTurn);
   const movement = mobility(u);
-  const desired = u.bearing + (d < 26 ? 1.68 : d < 50 ? 0.87 : 0.19) * (i % 2 ? 1 : -1);
-  u.angle += movement * clamp(wrap(desired - u.angle), -dt * 0.54, dt * 0.54);
-  u.speed = clock < 4 ? 0 : 3.3 * movement;
+  const crossingNeeded =
+    abs(u.z - river(u.x)) < 40 || (u.z - river(u.x)) * (player.z - river(player.x)) < 0;
+  const follow = d > 70 || crossingNeeded;
+  if (follow && (u.nextRoute === undefined || clock >= u.nextRoute || u.lastGoal !== navGoal)) {
+    u.course = routeHeading(u, player);
+    u.nextRoute = clock + 0.32;
+    u.lastGoal = navGoal;
+  }
+  const orbit = (i % 2 ? 1 : -1) * (u.orbit || 1);
+  const desired = follow ? u.course : u.bearing + (d < 26 ? 1.9 : 0.87) * orbit;
+  const angleError = wrap(desired - u.angle);
+  u.angle += movement * clamp(angleError, -dt * 0.95, dt * 0.95);
+  const cruise = d > 175 ? 6.8 : 3.3;
+  u.speed = clock < 4 ? 0 : cruise * movement * (follow ? max(0, cos(angleError)) : 1);
+  const oldX = u.x,
+    oldZ = u.z;
   drive(u, dt);
+  if (
+    !follow &&
+    clock > 4 &&
+    movement &&
+    hypot(u.x - oldX, u.z - oldZ) < dt * 0.4 &&
+    clock > u.avoidUntil
+  ) {
+    u.orbit = -u.orbit;
+    u.avoidUntil = clock + 3.5;
+  }
   pose(u);
   if (d < 90 && !u.wait && u.wear.gun < 3 && abs(wrap(wanted - u.bearing)) < 0.12) {
     const target = player.body.position.clone();
@@ -718,20 +768,9 @@ function instruments() {
   r.clip();
   r.save();
   r.rotate(-yaw);
-  r.scale(1.63, 1.63);
+  r.scale(radarScale, radarScale);
   r.translate(-player.x, -player.z);
-  circle(0, 0, radius, '#50604a', '#dfb268', 1);
-  for (let j of [0, 1]) {
-    r.beginPath();
-    for (let t = -122; t < 123; t += 2) r.lineTo(j ? t : mainRoad(t), j ? 9 * sin(t * 0.033) - 17 : t);
-    r.strokeStyle = '#b6a58386';
-    r.lineWidth = 6;
-    r.stroke();
-  }
-  for (let o of obstacles) {
-    r.fillStyle = o.r > 5 ? '#202729' : '#414837';
-    r.fillRect(o.x - o.r, o.z - o.r, o.r * 2, o.r * 2);
-  }
+  r.drawImage(reliefMap, -extent, -extent, 2 * extent, 2 * extent);
   r.restore();
   r.strokeStyle = '#ffffff41';
   r.lineWidth = 1;
@@ -759,12 +798,12 @@ function instruments() {
   for (let u of foes) {
     if (!u.hp) continue;
     const angle = atan2(u.x - player.x, player.z - u.z) - yaw,
-      d = min(185, distance(player, u) * 1.63);
+      d = min(185, distance(player, u) * radarScale);
     r.save();
     r.translate(sin(angle) * d, -cos(angle) * d);
     r.rotate(pi / 4);
     r.fillStyle = '#ff5448';
-    r.fillRect(-8, -8, 16, 16);
+    if (distance(player, u) < 200) r.fillRect(-8, -8, 16, 16);
     r.strokeStyle = '#ffb1a1';
     r.strokeRect(-8, -8, 16, 16);
     r.restore();
@@ -816,9 +855,65 @@ function armorHud() {
       ? '装填 ' + player.wait.toFixed(1) + 's'
       : '已装填';
 }
+function drawAtlas() {
+  const m = $('mapView').getContext('2d');
+  m.drawImage(reliefMap, 0, 0);
+  m.save();
+  m.strokeStyle = '#ffffff44';
+  m.lineWidth = 1;
+  for (let i = 0; i <= 1000; i += 100) {
+    m.beginPath();
+    m.moveTo(i, 0);
+    m.lineTo(i, 1000);
+    m.moveTo(0, i);
+    m.lineTo(1000, i);
+    m.stroke();
+  }
+  m.textAlign = 'center';
+  m.font = 'bold 21px sans-serif';
+  m.lineWidth = 5;
+  m.lineJoin = 'round';
+  m.strokeStyle = '#142926cc';
+  m.fillStyle = '#fff9e8';
+  for (const [name, x, z] of villages) {
+    const mx = 500 + x / 2 + (abs(z) < 80 ? 54 : 0),
+      my = 500 + z / 2 + (abs(z) < 80 ? 10 : -22);
+    m.strokeText(name, mx, my);
+    m.fillText(name, mx, my);
+  }
+  for (const e of foes)
+    if (e.hp) {
+      m.save();
+      m.translate(500 + e.x / 2, 500 + e.z / 2);
+      m.rotate(pi / 4);
+      m.fillStyle = '#ff5346';
+      m.strokeRect(-7, -7, 14, 14);
+      m.fillRect(-7, -7, 14, 14);
+      m.restore();
+    }
+  m.translate(500 + player.x / 2, 500 + player.z / 2);
+  m.rotate(yaw);
+  m.fillStyle = '#ffde5e3d';
+  m.beginPath();
+  m.moveTo(0, 0);
+  m.arc(0, 0, 100, -2.2, -0.94);
+  m.fill();
+  m.rotate(player.angle - yaw);
+  m.beginPath();
+  m.moveTo(0, -16);
+  m.lineTo(12, 14);
+  m.lineTo(0, 8);
+  m.lineTo(-12, 14);
+  m.closePath();
+  m.stroke();
+  m.fillStyle = '#ffcf49';
+  m.fill();
+  m.restore();
+}
 function hud() {
+  if (!$('atlas').hidden) drawAtlas();
   instruments();
-  $('remaining').textContent = '0' + foes.filter((u) => u.hp).length;
+  $('remaining').textContent = String(foes.filter((u) => u.hp).length).padStart(2, '0');
   $('hp').textContent = player.hp;
   $('health').style.width = player.hp + '%';
   $('health').style.backgroundColor = player.hp > 30 ? '' : '#ff6044';
@@ -837,7 +932,7 @@ function hud() {
     temp.project(camera);
     marker.hidden =
       !e.hp ||
-      d > 108 ||
+      d > 175 ||
       abs(temp.x) > 0.97 ||
       (scoped && hypot(temp.x * camera.aspect, temp.y) > 0.86) ||
       abs(temp.y) > 0.9 ||
@@ -872,7 +967,7 @@ function loop(now) {
     dt = clamp(interval, 0, 0.1);
   last = now;
   adjustQuality(interval);
-  if (mode !== 'play' || (!active && !dirty)) return;
+  if (mode !== 'play' || (!active && !dirty && !queue.length)) return;
   dirty = false;
   if (active) clock += dt;
   recoil *= Math.exp(-10 * dt);
@@ -888,8 +983,10 @@ function loop(now) {
     motor.frequency.value = 35 + abs(player.speed) * 2.6;
     volume.gain.value = 0.024 + abs(player.speed) * 0.004;
   }
+  if (active) routesTo(player);
   foes.forEach((e, i) => {
     if (e.hp && active) enemyAI(e, dt, i);
+    e.body.visible = e.hp > 0 && distance(e, player) < 285;
   });
   effects(dt);
   hud();

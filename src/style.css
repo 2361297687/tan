@@ -575,3 +575,55 @@ section button {
   stroke: #ff4833;
   stroke-dashoffset: 0 !important;
 }
+#mapHint {
+  position: absolute;
+  right: var(--edge);
+  bottom: calc(var(--edge) + clamp(150px, 15vw, 222px));
+  width: clamp(150px, 15vw, 222px);
+  text-align: center;
+  font-size: 13px;
+  text-shadow:
+    0 1px 4px #000,
+    0 0 8px #000;
+}
+#atlas {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  background: #081117c9;
+  backdrop-filter: blur(5px);
+}
+#mapView {
+  width: min(87vw, 80vh);
+  height: auto;
+  box-shadow: 0 6px 35px #0007;
+}
+.mapHead,
+.mapKey {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 0;
+}
+.mapHead strong {
+  font-size: 20px;
+}
+.mapHead b,
+.mapKey span:first-child,
+.mapKey span:nth-child(3) {
+  color: var(--gold);
+}
+.mapKey span:nth-child(2) {
+  color: #ff7160;
+}
+@media (max-width: 910px), (max-height: 520px) {
+  #mapHint {
+    width: 132px;
+    bottom: calc(var(--edge) + 132px);
+  }
+  .mapKey,
+  .mapHead {
+    font-size: 11px;
+  }
+}

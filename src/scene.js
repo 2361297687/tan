@@ -27,7 +27,7 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = T.PCFSoftShadowMap;
 const scene = new T.Scene(),
   camera = new T.PerspectiveCamera(54, 1, 0.18, 620);
-scene.fog = new T.FogExp2(0xb1bfca, 0.0068);
+scene.fog = new T.FogExp2(0xb1bfca, 0.0059);
 const resources = new Promise((resolve) => {
   T.DefaultLoadingManager.onLoad = resolve;
 });
@@ -82,33 +82,6 @@ const lightOffset = new V(-46, 49, -87);
 sun.shadow.bias = -0.00012;
 sun.shadow.normalBias = 0.03;
 scene.add(sun, sun.target, new T.HemisphereLight(0xc7deff, 0xb2977f, 1.52));
-const mainRoad = (z) => 6 * sin((z - 52) * 0.051);
-const trail = (x, z) => min(abs(x - mainRoad(z)), abs(z + 17 - 9 * sin(x * 0.033)) * 1.23);
-function ground(x, z) {
-  const outer = max(0, hypot(x, z) - 96);
-  return (
-    0.55 * sin(0.081 * x + 0.049 * z) +
-    0.48 * sin(z * 0.14) * cos(0.095 * x) +
-    0.17 * sin(x * 0.29 + z * 0.17) +
-    min(1, abs(x) / 47) * 1.1 * sin(x * 0.096 - z * 0.078) +
-    outer * (0.09 + 0.023 * sin(x * 0.16) + 0.027 * cos(z * 0.15))
-  );
-}
-const field = new T.PlaneGeometry(380, 380, 210, 210).rotateX(-pi / 2),
-  pos = field.attributes.position;
-const shades = [];
-for (let i = 0; i < pos.count; i++) {
-  const x = pos.getX(i),
-    z = pos.getZ(i),
-    r = trail(x, z);
-  pos.setY(i, ground(x, z));
-  field.attributes.uv.setXY(i, x / 10, z / 10);
-  const road = clamp((5.5 - r + rand(-0.8, 0.8)) * 0.8, 0, 1);
-  const tint = 0.89 + 0.1 * sin(0.4 * x) * cos(0.25 * z) + rand(-0.06, 0.06);
-  shades.push(road, tint, 1 - 0.25 * Math.exp(-((r - 2) ** 2) * 2));
-}
-field.setAttribute('color', new T.Float32BufferAttribute(shades, 3));
-field.computeVertexNormals();
 // The broad colour variation and close grain use different repeat periods.
 // The relief map is linear data; the other maps are sRGB albedos.
 const earth = new T.MeshPhongMaterial({
@@ -133,10 +106,8 @@ earth.onBeforeCompile = (shader) => {
      vec3 pebbles=texture2D(dirt,stoneUV).rgb;
      vec3 dirtColor=texture2D(dirt,world*.082).rgb;
      vec3 gritNormal=texture2D(relief,stoneUV).rgb*2.-1.;
-     float roadX=world.x-6.*sin((world.y-52.)*.051);
-     float roadZ=(world.y+17.-9.*sin(world.x*.033))*1.23;
-     float across=min(abs(roadX),abs(roadZ))+.13*sin(world.y*1.8)+.23*(pebbles.g-.25);
-     float along=abs(roadX)<abs(roadZ)?world.y:world.x;
+     float across=abs(vColor.b-0.5)*32.+.23*(pebbles.g-.25);
+     float along=vColor.b<.5?world.y:world.x;
      float rut=1.-smoothstep(.24,.59,abs(across-1.61)+.16*turf.r);
      float grooves=smoothstep(-.1,.55,sin(along*26.+across*3.));
      float road=smoothstep(.10,.78,vColor.r+1.8*(dirtColor.g-turf.g)-.22);
@@ -162,10 +133,6 @@ earth.onBeforeCompile = (shader) => {
    `,
       );
 };
-const land = new T.Mesh(field, earth);
-land.receiveShadow = true;
-land.renderOrder = 1;
-scene.add(land);
 function group(parent, x = 0, y = 0, z = 0) {
   const g = new T.Group();
   g.position.set(x, y, z);
@@ -268,18 +235,21 @@ function bake(g, vehicle = false) {
     g.add(mesh);
   }
 }
-const scenery = group(scene),
-  obstacles = [];
-function block(x, z, r, h) {
-  obstacles.push({ x, z, r, h: ground(x, z) + h });
-}
-function chalet(x, z, angle) {
-  const g = group(scenery, x, ground(x, z) - 0.7, z);
-  g.rotation.y = angle;
+function chalet(detail, roof) {
+  const g = new T.Group();
+  if (!detail) {
+    box(g, 0xdbccae, 0, 2.7, 0, 10, 5.4, 7);
+    for (const side of [-1, 1]) {
+      box(g, roof, 0, 6.35, side * 2, 11.6, 0.32, 4.85).rotation.x = side * 0.54;
+      for (const x of [-3, 0, 3]) box(g, 0x3d3933, x, 3, side * 3.55, 1.15, 2.7, 0.1);
+    }
+    bake(g);
+    return g;
+  }
   const wall = 0xe0cfae,
     wood = 0x513828;
   box(g, 0xfffafa, 0, 2.7, 0, 10, 5.4, 7, plaster);
-  const roof = x < -23 || x > 32 ? 0x889298 : 0xc57755;
+
   for (let s of [-1, 1]) {
     box(g, roof, 0, 6.35, s * 2, 11.6, 0.32, 4.85, plaster).rotation.x = s * 0.54;
     box(g, wood, 0, 5.08, s * 4.11, 11.84, 0.18, 0.18);
@@ -313,106 +283,7 @@ function chalet(x, z, angle) {
   box(g, 0x8a7462, 3, 7, 0.7, 0.9, 3, 0.86, stone);
   box(g, wood, 3, 8.55, 0.7, 1.07, 0.18, 1.05);
   bake(g);
-  block(x, z, 5.6, 7);
-}
-[
-  [-19, 27, 0.37],
-  [-32, 21, 0.41],
-  [24, -3, -0.34],
-  [39, -1, 0.2],
-  [-27, -38, 0.6],
-  [15, -64, -0.22],
-  [-57, 50, 0.3],
-  [61, 42, -0.7],
-].forEach((a) => chalet(...a));
-for (let i = 0; i < 108; i++) {
-  let x = rand(-106, 106),
-    z = rand(-106, 106),
-    r = rand(0.6, 3.8);
-  if (trail(x, z) < 8 || hypot(x, z - 52) < 17) continue;
-  const m = part(scenery, new T.DodecahedronGeometry(1, 1), 0xa6b3c9, x, ground(x, z) - 0.4, z, stone);
-  const points = m.geometry.attributes.position;
-  for (let j = 0; j < points.count; j++) {
-    const a = points.getX(j),
-      b = points.getY(j),
-      c = points.getZ(j);
-    const k = 1 + 0.13 * sin(5 * a + 6 * c + x) * cos(5 * b + z) + 0.08 * cos(7 * b - 8 * c);
-    points.setXYZ(j, k * a, k * b, k * c);
-  }
-  m.geometry.computeVertexNormals();
-  m.scale.set(r, r * rand(0.52, 1.05), r * 0.94);
-  m.rotation.set(rand(), rand(), rand());
-  block(x, z, r * 0.82, r * 0.85);
-}
-for (let i = 0; i < 1250; i++) {
-  const x = rand(-87, 87),
-    z = rand(-87, 87),
-    r = rand(0.04, 0.32) * (trail(x, z) < 4 ? 0.32 : 1);
-  const m = part(scenery, new T.DodecahedronGeometry(1), 0x82745d, x, ground(x, z), z);
-  m.scale.set(r, r * 0.53, r * 0.82);
-}
-// Telegraph line and split rail fencing
-for (let j = 0; j < 9; j++) {
-  const z = 69 - j * 20,
-    x = mainRoad(z) + 11,
-    y = ground(x, z);
-  cyl(scenery, 0x604b36, x, y + 4, z, 0.14, 9);
-  for (let s of [0, 1]) {
-    box(scenery, 0x53442e, x, y + 8 - s * 0.74, z, 3, 0.14, 0.17);
-    for (let k of [-1, 1])
-      cyl(scenery, 0x40464a, x + k * (1.2 - s * 0.4), y + 8.2 - s * 0.74, z, 0.09, 0.35);
-  }
-  if (!j) continue;
-  for (let k of [-1, 1]) {
-    const xx = mainRoad(z + 20) + 11,
-      yy = ground(xx, z + 20);
-    const curve = new T.QuadraticBezierCurve3(
-      new V(x + k * 1.2, y + 8.34, z),
-      new V((x + xx) / 2 + k * 1.2, (y + yy) / 2 + 6, z + 10),
-      new V(xx + k * 1.2, yy + 8.34, z + 20),
-    );
-    part(scenery, new T.TubeGeometry(curve, 12, 0.021, 4), 0x28251f, 0, 0, 0);
-  }
-}
-for (let [x, z, count] of [
-  [-9, 57, 12],
-  [14, 43, 8],
-  [-40, 16, 9],
-  [16, -31, 11],
-]) {
-  for (let i = 0; i < count; i++) {
-    const y = ground(x, z),
-      dy = ground(x, z - 3) - y;
-    box(scenery, 0x674b31, x, y + 0.6, z, 0.19, 1.46, 0.19).rotation.z = rand(-0.13, 0.13);
-    for (let h of [0.48, 1.07])
-      box(scenery, 0x886947, x, y + h + dy / 2, z - 1.5, 0.1, 0.16, 3.13).rotation.x = dy / 3;
-    z -= 3;
-  }
-}
-bake(scenery);
-function instances(geo, mat, list, shadow) {
-  if (list.length > 800) {
-    const chunks = new Map();
-    for (const item of list) {
-      const e = item[0].elements,
-        key = Math.floor(e[12] / 48) + ',' + Math.floor(e[14] / 48);
-      if (!chunks.has(key)) chunks.set(key, []);
-      chunks.get(key).push(item);
-    }
-    if (chunks.size > 1) {
-      for (let chunk of chunks.values()) instances(geo, mat, chunk, shadow);
-      return;
-    }
-  }
-  const mesh = new T.InstancedMesh(geo, mat, list.length);
-  list.forEach(([matrix, color], i) => {
-    mesh.setMatrixAt(i, matrix);
-    mesh.setColorAt(i, color);
-  });
-  mesh.castShadow = shadow;
-  mesh.receiveShadow = true;
-  if (!shadow) mesh.renderOrder = 2;
-  scene.add(mesh);
+  return g;
 }
 const dummy = new T.Object3D();
 function place(list, x, y, z, w, h, angle, color) {
@@ -422,32 +293,8 @@ function place(list, x, y, z, w, h, angle, color) {
   dummy.updateMatrix();
   list.push([dummy.matrix.clone(), color]);
 }
-const trees = [[], [], []],
-  plane = new T.PlaneGeometry(1, 1).translate(0, 0.5, 0);
-function pine(x, z, h) {
-  const list = trees[Math.floor(rand(0, 3))],
-    a = rand(0, pi),
-    c = new T.Color(0xffffff).multiplyScalar(rand(0.45, 0.92));
-  for (let j = 0; j < 2; j++)
-    place(list, x, ground(x, z) - 0.35, z, h * (0.55 + 0.08 * cos(z)), h, a + (j * pi) / 2, c);
-}
-for (let i = 0; i < 1260; i++) {
-  const x = rand(-165, 165),
-    z = rand(-165, 165);
-  if (hypot(x, z) < 101 && (trail(x, z) < 12 || rand() > 0.19 || hypot(x, z - 52) < 26)) continue;
-  pine(x, z, rand(6, 18));
-}
-[
-  [-13, 45, 15],
-  [-16, 40, 13],
-  [-20, 43, 11],
-  [16, 38, 16],
-  [19, 36, 11],
-  [21, 31, 14],
-  [-28, 31, 17],
-  [35, -6, 18],
-].forEach((a) => pine(...a));
-trees.forEach((list, i) => {
+const plane = new T.PlaneGeometry(1, 1).translate(0, 0.5, 0);
+const firMaterials = [0, 1, 2].map((i) => {
   const treeMaterial = new T.MeshLambertMaterial({
     map: texture('fir' + i + '.png'),
     alphaTest: 0.37,
@@ -476,35 +323,8 @@ trees.forEach((list, i) => {
     gl_Position=vec4(2.,2.,2.,1.);`,
       );
   };
-  const nearTrees = [],
-    distantTrees = [];
-  for (const item of list) {
-    const p = item[0].elements;
-    (hypot(p[12], p[14]) < 144 ? nearTrees : distantTrees).push(item);
-  }
-  instances(plane, treeMaterial, nearTrees, true);
-  instances(plane, treeMaterial, distantTrees, false);
+  return treeMaterial;
 });
-// Spatial batches allow frustum culling. Shrink distant grass into the ground.
-const tufts = [];
-for (let i = 0; i < 8500; i++) {
-  const z = rand(-99, 99);
-  const x = i < 3200 ? mainRoad(z) + (i % 2 ? 1 : -1) * rand(3.8, 13) : rand(-101, 101);
-  const d = trail(x, z);
-  if (d < rand(3.55, 5.15)) continue;
-  const shade = rand(0.46, 0.89) * (0.86 + 0.17 * cos(x * 0.63 + z * 0.44));
-  const h = rand(0.44, 0.91) * (0.84 + 0.25 * sin(x + z * 0.3));
-  place(
-    tufts,
-    x,
-    ground(x, z) - 0.055,
-    z,
-    h * 2,
-    h,
-    rand(0, pi),
-    new T.Color(shade * 0.8, shade, shade * 0.86),
-  );
-}
 const meadow = new T.MeshLambertMaterial({
   map: texture('meadow.png'),
   alphaTest: 0.42,
@@ -531,7 +351,6 @@ meadow.onBeforeCompile = (s) => {
   `,
   );
 };
-instances(plane, meadow, tufts, false);
 // Chamfered plates built from horizontal contours.
 function plate(g, color, rows, z) {
   const path = rows.map(([y, w, d, c]) => [
@@ -576,29 +395,6 @@ function radial() {
   return new T.CanvasTexture(c);
 }
 const soft = radial();
-const contact = new T.InstancedMesh(
-  new T.PlaneGeometry(1, 1).rotateX(-pi / 2),
-  new T.MeshBasicMaterial({
-    color: 0x221a0f,
-    map: soft,
-    transparent: true,
-    opacity: 0.76,
-    depthWrite: false,
-  }),
-  obstacles.length,
-);
-obstacles.forEach(({ x, z, r }, i) => {
-  dummy.position.set(x, ground(x, z) + 0.1, z);
-  dummy.rotation.set(
-    -Math.atan((ground(x, z + 2) - ground(x, z - 2)) / 4),
-    0,
-    Math.atan((ground(x + 2, z) - ground(x - 2, z)) / 4),
-  );
-  dummy.scale.set(r * 3.4, 1, r * 3.4);
-  dummy.updateMatrix();
-  contact.setMatrixAt(i, dummy.matrix);
-});
-scene.add(contact);
 // Tank surfaces use local coordinates so scratches and dried mud stay attached
 // as each part rotates. The same shader preserves the damage tint on each zone.
 function vehicleFinish(mesh, id) {
