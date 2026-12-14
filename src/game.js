@@ -41,6 +41,116 @@ for (const e of foes) {
   e.marker.innerHTML = '<i></i><div></div><span></span>';
   $('markers').append(e.marker);
 }
+// Arcade balance values. Each hit consumes one of three armor segments in that zone.
+const zones = {
+  left: { name: '左履带', shield: 0.58, failure: '断裂' },
+  engine: { name: '动力舱', shield: 0.3, failure: '失速' },
+  right: { name: '右履带', shield: 0.58, failure: '断裂' },
+  turret: { name: '炮塔', shield: 0.37, failure: '转向迟缓' },
+  hull: { name: '车体', shield: 0.32, failure: '护甲耗尽' },
+  gun: { name: '炮身', shield: 0.61, failure: '失效' },
+};
+const zoneIDs = Object.keys(zones);
+const repairDuration = 4,
+  normalSensitivity = 0.8;
+const aimFactor = [1, 0.78, 0.55, 0.34],
+  rotationFactor = [1, 0.82, 0.59, 0.3];
+let repairTime = 0,
+  warningUntil = 0;
+for (const id of zoneIDs) {
+  const row = document.createElement('div');
+  row.id = 'zone-' + id;
+  row.innerHTML = '<span>' + zones[id].name + '</span><b></b><i></i>';
+  $('zones').append(row);
+}
+
+function mobility(u) {
+  return [1, 0.8, 0.52, 0][max(u.wear.left, u.wear.right)] * [1, 0.82, 0.56, 0.24][u.wear.engine];
+}
+function resetArmor(u) {
+  u.wear = {};
+  for (const id of zoneIDs) {
+    u.wear[id] = 0;
+    showDamage(u, id, 0);
+  }
+}
+function applyHit(u, id) {
+  const zone = zones[id],
+    before = u.wear[id];
+  const absorbed = (zone.shield * (3 - before)) / 3;
+  const lost = Math.round((u.enemy ? 44 : 14) * (1 - absorbed));
+  u.hp = max(0, u.hp - lost);
+  const stage = (u.wear[id] = min(3, before + 1));
+  showDamage(u, id, stage);
+  if (!mobility(u)) u.speed = 0;
+  if (!u.hp) u.body.visible = false;
+  const state = stage === 3 ? zone.failure : ['', '轻损', '重损'][stage];
+  if (u.enemy) {
+    $('feedback').textContent = u.hp ? zone.name + state + '  −' + lost : '击毁 +1';
+    noticeTime = clock + 1.35;
+  } else {
+    // Keep the exterior hidden while looking through the scope, even on taking damage.
+    damage = 1;
+    $('warning').textContent = zone.name + state + '　耐久 −' + lost;
+    warningUntil = clock + 2;
+  }
+}
+function updateRepair(dt) {
+  const eligible =
+    keys.has('KeyR') &&
+    !trigger &&
+    abs(player.speed) < 0.2 &&
+    !['KeyW', 'KeyS', 'KeyA', 'KeyD'].some((k) => keys.has(k)) &&
+    zoneIDs.some((id) => player.wear[id]);
+  repairTime = eligible ? repairTime + dt : 0;
+  if (repairTime >= repairDuration) {
+    resetArmor(player);
+    repairTime = 0;
+    $('warning').textContent = '抢修完成';
+    warningUntil = clock + 1.5;
+  }
+}
+
+// Cast only through the distance traveled this frame. Model-space parts follow the
+// live hull, turret and gun, including when the player's exterior is hidden in scope.
+const hitRay = new T.Raycaster(),
+  contacts = [];
+function contactWith(u, from, dir, limit) {
+  hitRay.set(from, dir);
+  hitRay.far = limit;
+  if (
+    hitRay.ray.distanceSqToPoint(u.body.position) > 81 ||
+    from.distanceToSquared(u.body.position) > (limit + 9) ** 2
+  )
+    return null;
+  u.body.updateWorldMatrix(true, true);
+  contacts.length = 0;
+  for (const mesh of u.surfaces) {
+    if (mesh.parent.visible) mesh.raycast(hitRay, contacts);
+  }
+  let nearest = null;
+  for (const c of contacts) if (!nearest || c.distance < nearest.distance) nearest = c;
+  return nearest;
+}
+
+function smoke(u, dt) {
+  if (!u.hp || (!u.enemy && scoped)) return;
+  for (const id of zoneIDs) {
+    const stage = u.wear[id];
+    if (stage < 2 || Math.random() > dt * (stage === 3 ? 5 : 1.75)) continue;
+    const offset = {
+      left: [-1.83, 0.95, 2.7],
+      right: [1.83, 0.95, 2.7],
+      gun: [0, 0, -3.2],
+      engine: [0, 1.72, 2.2],
+      hull: [0.9, 1, 3.32],
+      turret: [-0.68, 1, 0.74],
+    }[id];
+    const pos = u.modules[id].localToWorld(new V(...offset));
+    puff(pos, stage === 3 ? 0x1e1c18 : 0x655e51, stage === 3 ? 1.45 : 1, 1.25, 0.62);
+    if (stage === 3 && Math.random() < 0.4) puff(pos, 0xff8b23, 0.62, 0.26, 0.9, true);
+  }
+}
 function updateLens() {
   const baseFov = camera.aspect < 1.3 ? 64 : 54;
   camera.fov = scoped ? (360 / pi) * Math.atan(Math.tan((baseFov * pi) / 360) / magnification) : baseFov;
@@ -105,14 +215,17 @@ function reset() {
       z,
       angle,
       bearing: i ? angle : 0,
-      hp: i ? 2 : 100,
+      hp: 100,
       speed: 0,
       wait: i ? 9 + i * 2 : 0,
       kick: 0,
     });
+    resetArmor(u);
     u.body.visible = true;
     pose(u);
   });
+  repairTime = warningUntil = 0;
+  $('warning').textContent = '';
   yaw = 0;
   pitch = 0.145;
   ride = travelPhase = scopePitch = 0;
@@ -171,6 +284,7 @@ function toggleAudio() {
 }
 function stop(state) {
   mode = state;
+  repairTime = 0;
   keys.clear();
   trigger = false;
   audio?.suspend();
@@ -179,7 +293,7 @@ function stop(state) {
   $('resume').hidden = state !== 'paused';
   $('headline').textContent = { paused: '战斗暂停', victory: '山谷已占领', defeat: '战车被击毁' }[state];
   $('result').textContent =
-    '已击毁 ' + foes.filter((u) => !u.hp).length + ' / 5　 ·　 剩余装甲 ' + player.hp + '%';
+    '已击毁 ' + foes.filter((u) => !u.hp).length + ' / 5　 ·　 整车耐久 ' + player.hp + '%';
 }
 function capture() {
   if (document.pointerLockElement) return;
@@ -206,6 +320,7 @@ $('restart').onclick = () => {
 };
 addEventListener('keydown', (e) => {
   if (e.repeat) return;
+  if (['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(e.code)) repairTime = 0;
   if (e.code === 'KeyM') toggleAudio();
   if (e.code === 'KeyP' || e.code === 'Escape') {
     if (mode === 'play') stop('paused');
@@ -216,7 +331,10 @@ addEventListener('keydown', (e) => {
     enableAudio();
   }
 });
-addEventListener('keyup', (e) => keys.delete(e.code));
+addEventListener('keyup', (e) => {
+  keys.delete(e.code);
+  if (e.code === 'KeyR') repairTime = 0;
+});
 addEventListener('blur', () => {
   if (mode === 'play') stop('paused');
 });
@@ -245,6 +363,7 @@ $('world').addEventListener('mousedown', (e) => {
     return;
   }
   active = true;
+  repairTime = 0;
   trigger = true;
   if (!player.wait) shoot(player);
 });
@@ -263,7 +382,7 @@ function limitView() {
 document.addEventListener('mousemove', (e) => {
   if (mode !== 'play' || (!document.pointerLockElement && e.target !== $('world'))) return;
   dirty = true;
-  const scale = scoped ? 1 / magnification : 1;
+  const scale = (normalSensitivity * aimFactor[player.wear.gun]) / (scoped ? magnification : 1);
   const dy = clamp(e.movementY, -90, 90) * 0.0017 * scale;
   yaw += clamp(e.movementX, -130, 130) * 0.0026 * scale;
   if (scoped) scopePitch = clamp(scopePitch + dy, -0.25, 0.18);
@@ -295,12 +414,14 @@ function wrap(a) {
 function steer(dt) {
   const key = (k) => Number(keys.has('Key' + k)),
     p = player;
-  const turn = (key('D') - key('A')) * dt * 1.13;
+  const movement = mobility(p);
+  const turn = (key('D') - key('A')) * dt * 1.13 * movement;
   p.angle += turn;
   if (!scoped && clock - aimTime > 0.25) yaw += turn;
   if (!scoped && clock - aimTime > 1.1 && key('W') && !turn && abs(wrap(p.angle - yaw)) < 0.55)
     yaw += wrap(p.angle - yaw) * (1 - Math.exp(-1.45 * dt));
-  p.speed += (key('W') * 13 - key('S') * 8 - p.speed) * (1 - Math.exp(-dt * 3));
+  p.speed += ((key('W') * 13 - key('S') * 8) * movement - p.speed) * (1 - Math.exp(-dt * 3));
+  if (!movement) p.speed = 0;
   $('alert').textContent = '';
   const oldX = p.x,
     oldZ = p.z,
@@ -360,12 +481,8 @@ function targetRange() {
   let d = trace(camera.position, ray, 260);
   for (let u of foes) {
     if (!u.hp) continue;
-    temp
-      .copy(u.body.position)
-      .add(new V(0, 1.46, 0))
-      .sub(camera.position);
-    const t = temp.dot(ray);
-    if (t > 0 && t < d && temp.lengthSq() - t * t < 5.7) d = t;
+    const contact = contactWith(u, camera.position, ray, d);
+    if (contact) d = contact.distance;
   }
   return d;
 }
@@ -375,12 +492,13 @@ function trackAim(p, dt) {
   p.body.worldToLocal(temp).sub(p.turret.position);
   temp.y -= 0.48;
   const horizontal = hypot(temp.x, temp.z);
+  const slew = traverseSpeed * rotationFactor[p.wear.turret];
   const turn = wrap(atan2(-temp.x, -temp.z) - p.turret.rotation.y);
   const lift = clamp(atan2(temp.y, horizontal), -0.2, 0.29) - p.gun.rotation.x;
-  p.turret.rotation.y += clamp(turn, -traverseSpeed * dt, traverseSpeed * dt);
+  p.turret.rotation.y += clamp(turn, -slew * dt, slew * dt);
   p.gun.rotation.x += clamp(lift, -elevationSpeed * dt, elevationSpeed * dt);
   // Keep rendering until the gun settles even before the first drive or shot.
-  if (abs(turn) > traverseSpeed * dt || abs(lift) > elevationSpeed * dt) dirty = true;
+  if (abs(turn) > slew * dt || abs(lift) > elevationSpeed * dt) dirty = true;
   p.gun.updateWorldMatrix(true, false);
   gunAxis.set(0, 0, -1).transformDirection(p.gun.matrixWorld);
   p.bearing = atan2(gunAxis.x, -gunAxis.z);
@@ -393,7 +511,7 @@ function trackAim(p, dt) {
   $('impact').style.top = (1 - y) * 50 + '%';
   $('impact').classList.toggle(
     'tracking',
-    abs(turn) > traverseSpeed * dt + 0.012 || abs(lift) > elevationSpeed * dt + 0.009,
+    abs(turn) > slew * dt + 0.012 || abs(lift) > elevationSpeed * dt + 0.009,
   );
 }
 function trace(from, dir, limit) {
@@ -412,21 +530,30 @@ function trace(from, dir, limit) {
 }
 function enemyAI(u, dt, i) {
   const d = distance(player, u);
-  u.bearing = atan2(player.x - u.x, u.z - player.z);
+  const wanted = atan2(player.x - u.x, u.z - player.z);
+  const maxTurn = dt * traverseSpeed * rotationFactor[u.wear.turret];
+  u.bearing += clamp(wrap(wanted - u.bearing), -maxTurn, maxTurn);
+  const movement = mobility(u);
   const desired = u.bearing + (d < 26 ? 1.68 : d < 50 ? 0.87 : 0.19) * (i % 2 ? 1 : -1);
-  u.angle += clamp(wrap(desired - u.angle), -dt * 0.54, dt * 0.54);
-  u.speed = clock < 4 ? 0 : 3.3;
+  u.angle += movement * clamp(wrap(desired - u.angle), -dt * 0.54, dt * 0.54);
+  u.speed = clock < 4 ? 0 : 3.3 * movement;
   drive(u, dt);
   pose(u);
-  if (d < 90 && !u.wait) {
+  if (d < 90 && !u.wait && u.wear.gun < 3 && abs(wrap(wanted - u.bearing)) < 0.12) {
     const target = player.body.position.clone();
-    target.y += 1.48;
+    target.y += rand(0.45, 2.7);
     const from = u.body.position.clone();
     from.y += 2.2;
     const dir = target.clone().sub(from).normalize();
     if (trace(from, dir, d) >= d - 1) {
-      target.x += rand(-3.5, 3.5);
-      target.z += rand(-3.5, 3.5);
+      // Give small, animated parts a chance to receive hits in ordinary play.
+      if (player.wear.gun < 3 && rand() < 0.11) {
+        target.set(rand(-0.16, 0.16), rand(-0.15, 0.15), rand(-4.5, -1));
+        player.gun.localToWorld(target);
+      } else {
+        target.x += rand(-3.5, 3.5);
+        target.z += rand(-3.5, 3.5);
+      }
       shoot(u, target);
     } else u.wait = 0.6;
   }
@@ -459,6 +586,7 @@ function removeEffect(e) {
   if (e.m.isSprite) e.m.material.dispose();
 }
 function shoot(u, target) {
+  if (!u.hp || u.wear.gun === 3 || u.wait > 0) return;
   u.wait = u.enemy ? rand(5.5, 8) : cooldown;
   u.kick = 1;
   const from = u.gun.localToWorld(new V(0, 0, -0.5)),
@@ -487,6 +615,7 @@ function explode(p, big) {
   }
 }
 function effects(dt) {
+  for (const u of units) smoke(u, dt);
   for (let i = particles.length - 1; i >= 0; i--) {
     const e = particles[i];
     e.age += dt;
@@ -504,16 +633,15 @@ function effects(dt) {
     const r = rounds[i],
       p = r.m.position;
     let step = min(r.left, dt * (r.u.enemy ? 54 : 112)),
-      hit = null;
+      hit = null,
+      zone = null;
     for (const u of units) {
       if (!u.hp || u.enemy === r.u.enemy) continue;
-      temp.copy(u.body.position).sub(p);
-      temp.y += 1.38;
-      const t = clamp(temp.dot(r.dir), 0, step);
-      temp.addScaledVector(r.dir, -t);
-      if (temp.x ** 2 + temp.z ** 2 + (temp.y * 1.44) ** 2 < 5.8) {
-        step = t;
+      const contact = contactWith(u, p, r.dir, step);
+      if (contact) {
+        step = contact.distance;
         hit = u;
+        zone = contact.object.userData.module;
       }
     }
     p.addScaledVector(r.dir, step);
@@ -524,14 +652,7 @@ function effects(dt) {
     }
     removeEffect(r);
     rounds.splice(i, 1);
-    if (hit) {
-      hit.hp = max(0, hit.hp - (hit.enemy ? 1 : 10));
-      hit.body.visible = hit.hp > 0;
-      if (hit.enemy) {
-        $('feedback').textContent = hit.hp ? '命中' : '击毁 +1';
-        noticeTime = clock + 1.1;
-      } else damage = 1;
-    }
+    if (hit) applyHit(hit, zone);
     explode(p, hit && !hit.hp);
     if (!player.hp || !foes.some((e) => e.hp)) {
       stop(player.hp ? 'victory' : 'defeat');
@@ -653,6 +774,39 @@ function instruments() {
   r.fill();
   r.restore();
 }
+function armorHud() {
+  const disabled = player.wear.gun === 3;
+  const stopped = !mobility(player);
+  let damaged = false;
+  for (const id of zoneIDs) {
+    const row = $('zone-' + id),
+      stage = player.wear[id];
+    if (stage) damaged = true;
+    if (Number(row.dataset.stage) === stage) continue;
+    row.dataset.stage = stage;
+    row.querySelector('b').textContent = stage === 3 ? '×' : 3 - stage;
+    row.style.setProperty('--armor', ((3 - stage) * 100) / 3 + '%');
+  }
+  $('repair').hidden = !damaged;
+  $('repair').textContent = repairTime
+    ? '抢修中　' + (repairDuration - repairTime).toFixed(1) + ' s'
+    : '停车长按 R 抢修';
+  $('repair').style.setProperty('--progress', (100 * repairTime) / repairDuration + '%');
+  if (clock > warningUntil)
+    $('warning').textContent = [
+      stopped ? '履带断裂 · 无法移动' : '',
+      disabled ? '炮身失效 · 无法开火' : '',
+    ]
+      .filter(Boolean)
+      .join('　');
+  $('warning').hidden = !$('warning').textContent;
+  $('hud').classList.toggle('disabled', disabled);
+  $('ready').textContent = disabled
+    ? '无法开火'
+    : player.wait
+      ? '装填 ' + player.wait.toFixed(1) + 's'
+      : '已装填';
+}
 function hud() {
   instruments();
   $('remaining').textContent = '0' + foes.filter((u) => u.hp).length;
@@ -660,7 +814,7 @@ function hud() {
   $('health').style.width = player.hp + '%';
   $('health').style.backgroundColor = player.hp > 30 ? '' : '#ff6044';
   $('speed').textContent = Math.round(abs(player.speed) * 3.6);
-  $('ready').textContent = player.wait ? '装填 ' + player.wait.toFixed(1) + 's' : '已装填';
+  armorHud();
   $('reload').style.strokeDashoffset = (157.1 * player.wait) / cooldown;
   $('damage').style.opacity = damage;
   if (clock > noticeTime) $('feedback').textContent = '';
@@ -683,7 +837,7 @@ function hud() {
     if (marker.hidden) continue;
     marker.style.left = (temp.x + 1) * 50 + '%';
     marker.style.top = 'calc(' + (1 - temp.y) * 50 + '% - 26px)';
-    marker.style.setProperty('--life', e.hp * 50 + '%');
+    marker.style.setProperty('--life', e.hp + '%');
     marker.lastChild.textContent = Math.round(d) + ' m';
   }
 }
@@ -708,6 +862,7 @@ function loop(now) {
     u.kick *= Math.exp(-6 * dt);
   }
   steer(dt);
+  updateRepair(dt);
   if (audio) {
     motor.frequency.value = 35 + abs(player.speed) * 2.6;
     volume.gain.value = 0.024 + abs(player.speed) * 0.004;

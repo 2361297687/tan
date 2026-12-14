@@ -488,20 +488,26 @@ function tank(enemy) {
     ],
     0,
   );
+  const left = group(body),
+    right = group(body),
+    engine = group(body);
   for (let s of [-1, 1]) {
     const x = s * 1.57;
-    box(hull, rubber, x, 0.73, 0, 0.76, 1.32, 5.72);
+    const track = s < 0 ? left : right;
+    const belt = group(track);
+    track.belt = belt;
+    box(track, rubber, x, 0.73, 0, 0.76, 1.32, 5.72);
     for (let i = -3; i <= 3; i++) {
       const y = abs(i) === 3 ? 0.82 : 0.62;
-      cyl(hull, rubber, x, y, i * 0.9, 0.51, 0.79, 'x');
-      cyl(hull, edge, x + s * 0.4, y, i * 0.9, 0.39, 0.08, 'x');
-      cyl(hull, dark, x + s * 0.44, y, i * 0.9, 0.21, 0.1, 'x');
+      cyl(track, rubber, x, y, i * 0.9, 0.51, 0.79, 'x');
+      cyl(track, edge, x + s * 0.4, y, i * 0.9, 0.39, 0.08, 'x');
+      cyl(track, dark, x + s * 0.44, y, i * 0.9, 0.21, 0.1, 'x');
     }
     for (let i = -15; i <= 15; i++) {
       let a = (i * pi) / 30;
       for (let side of [-1, 1]) {
         box(
-          hull,
+          belt,
           0x3b3b36,
           x,
           0.74 + 0.67 * sin(a),
@@ -512,7 +518,7 @@ function tank(enemy) {
         ).rotation.x = -side * a;
         if (i % 2 === 0)
           box(
-            hull,
+            belt,
             0x171914,
             x,
             0.74 + 0.733 * sin(a),
@@ -523,25 +529,27 @@ function tank(enemy) {
           ).rotation.x = -side * a;
       }
     }
+    bake(belt);
     for (let i = -4; i <= 4; i++) {
-      box(hull, base, s * 1.96, 1.21, i * 0.69, 0.13, 0.65, 0.67, paint);
-      box(hull, dark, s * 2.03, 1.4, i * 0.69, 0.04, 0.09, 0.29);
+      box(track, base, s * 1.96, 1.21, i * 0.69, 0.13, 0.65, 0.67, paint);
+      box(track, dark, s * 2.03, 1.4, i * 0.69, 0.04, 0.09, 0.29);
     }
-    box(hull, base, x, 1.48, 0, 0.98, 0.15, 6.76, paint);
-    box(hull, dark, x, 1.28, 3.32, 0.93, 0.52, 0.08);
-    box(hull, base, x, 1.6, 2.08, 0.76, 0.28, 1.82, paint);
-    for (let z of [1.43, 2.65]) box(hull, edge, x, 1.76, z, 0.78, 0.05, 0.075);
-    box(hull, dark, x, 1.48, 3.41, 0.57, 0.25, 0.11);
-    box(hull, 0xea3418, x, 1.48, 3.48, 0.32, 0.105, 0.04);
-    cyl(hull, dark, s * 0.94, 0.98, 3.21, 0.21, 0.42, 'z');
-    cyl(hull, 0x10100e, s * 0.94, 0.98, 3.43, 0.15, 0.02, 'z');
-    box(hull, 0x232620, s * 0.55, 1.651, 2.16, 1.03, 0.032, 1.34);
-    for (let i = 0; i < 14; i++) box(hull, edge, s * 0.55, 1.69, 1.58 + i * 0.091, 1, 0.05, 0.043);
+    box(track, base, x, 1.48, 0, 0.98, 0.15, 6.76, paint);
+    box(track, dark, x, 1.28, 3.32, 0.93, 0.52, 0.08);
+    box(track, base, x, 1.6, 2.08, 0.76, 0.28, 1.82, paint);
+    for (let z of [1.43, 2.65]) box(track, edge, x, 1.76, z, 0.78, 0.05, 0.075);
+    box(track, dark, x, 1.48, 3.41, 0.57, 0.25, 0.11);
+    box(track, 0xea3418, x, 1.48, 3.48, 0.32, 0.105, 0.04);
+    bake(track);
+    cyl(engine, dark, s * 0.94, 0.98, 3.21, 0.21, 0.42, 'z');
+    cyl(engine, 0x10100e, s * 0.94, 0.98, 3.43, 0.15, 0.02, 'z');
+    box(engine, 0x232620, s * 0.55, 1.651, 2.16, 1.03, 0.032, 1.34);
+    for (let i = 0; i < 14; i++) box(engine, edge, s * 0.55, 1.69, 1.58 + i * 0.091, 1, 0.05, 0.043);
     for (let i = 0; i < 5; i++)
-      cyl(hull, 0x858570, s * (0.23 + i * 0.17), 1.4, 3.29, 0.035, 0.08, 'z', metal, 6);
+      cyl(engine, 0x858570, s * (0.23 + i * 0.17), 1.4, 3.29, 0.035, 0.08, 'z', metal, 6);
   }
-  box(hull, dark, 0, 0.88, 3.24, 1.18, 0.31, 0.17);
-  for (let i = -3; i <= 3; i++) box(hull, edge, i * 0.155, 0.88, 3.34, 0.073, 0.27, 0.09);
+  box(engine, dark, 0, 0.88, 3.24, 1.18, 0.31, 0.17);
+  for (let i = -3; i <= 3; i++) box(engine, edge, i * 0.155, 0.88, 3.34, 0.073, 0.27, 0.09);
   box(hull, edge, 0, 1.24, 3.32, 1.48, 0.08, 0.12);
   for (let x of [-1, 1]) {
     box(hull, edge, x * 1.56, 1.04, 3.36, 0.83, 0.065, 0.1);
@@ -551,6 +559,7 @@ function tank(enemy) {
     for (let k of [0.23, 0.93]) box(turret, edge, x * k, 0.89, 1.25, 0.042, 0.19, 0.05);
   }
   cyl(hull, dark, 0, 1.67, -0.32, 1.35, 0.21);
+  bake(engine);
   bake(hull);
   plate(
     turret,
@@ -605,5 +614,57 @@ function tank(enemy) {
   );
   label.position.set(0.62, 0.53, 2.055);
   turret.add(label);
-  return { body, turret, gun, enemy };
+  const modules = { left, right, gun, turret, engine, hull };
+  const surfaces = [];
+  // Only solid model geometry participates in hit testing. Exclude the ground shadow and decals.
+  for (const [id, node] of Object.entries(modules)) {
+    const meshes = node.children.filter((m) => m.isMesh && m !== label);
+    if (node.belt) meshes.push(...node.belt.children);
+    for (const mesh of meshes) {
+      mesh.userData.module = id;
+      mesh.material = mesh.material.clone();
+      surfaces.push(mesh);
+    }
+    if (node.belt) {
+      const s = id === 'left' ? -1 : 1;
+      const broken = group(node);
+      for (let i = 0; i < 10; i++) {
+        const pad = box(
+          broken,
+          0x453831,
+          s * (1.57 + i * 0.038),
+          0.12 + max(0, 3 - i) * 0.23,
+          3.18 + i * 0.2,
+          0.85,
+          0.13,
+          0.206,
+        );
+        pad.rotation.set(i < 4 ? 0.82 : 0.08, s * i * 0.032, 0.12 * sin(i * 2));
+      }
+      bake(broken);
+      broken.visible = false;
+      node.broken = broken;
+    }
+  }
+  return { body, turret, gun, enemy, modules, surfaces };
+}
+
+// Each vehicle owns its material tints. Damage must not recolor other tanks.
+function showDamage(u, id, stage) {
+  for (const mesh of u.surfaces) {
+    if (mesh.userData.module !== id) continue;
+    mesh.material.color.setHex([0xffffff, 0xbf9675, 0x775247, 0x443332][stage]);
+    mesh.material.emissive.setHex([0, 0x130700, 0x260a02, 0x100300][stage]);
+  }
+  const node = u.modules[id];
+  if (node.belt) {
+    node.belt.visible = stage < 3;
+    node.belt.position.y = -0.065 * stage;
+    node.belt.position.x = (id === 'left' ? -1 : 1) * stage * 0.075;
+    node.broken.visible = stage === 3;
+  }
+  if (id === 'gun') {
+    // Visual deformation stays separate from the aiming pivot.
+    for (const m of node.children) m.rotation.x = stage === 3 ? -0.28 : 0;
+  }
 }

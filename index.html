@@ -501,6 +501,88 @@ section button {
     display: none;
   }
 }
+
+#zones {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 9px 12px;
+  padding: 4px 0 11px;
+  margin-bottom: 5px;
+  border-bottom: 1px solid #ffffff29;
+}
+#zones div {
+  color: #b6dea0;
+  display: grid;
+  grid-template-columns: auto min-content;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+#zones b {
+  font: bold 13px monospace;
+}
+#zones span {
+  color: #edf2f2;
+}
+#zones i {
+  grid-column: span 2;
+  height: 4px;
+  background: linear-gradient(90deg, currentColor var(--armor), #ffffff38 0);
+  mask: repeating-linear-gradient(90deg, black 0 calc(33.333% - 2px), transparent 0 33.333%);
+}
+#zones [data-stage='1'] {
+  color: var(--gold);
+}
+#zones [data-stage='2'] {
+  color: #ff8943;
+}
+#zones [data-stage='3'],
+#zones [data-stage='3'] span,
+.disabled #ready {
+  color: #ff6854;
+}
+#zones [data-stage='3'] i {
+  background: #aa382a;
+}
+#warning {
+  position: absolute;
+  top: 24%;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 14px;
+  background: #411510d9;
+  color: #ffe6d8;
+  border-left: 3px solid #ff6244;
+  font-size: 14px;
+  white-space: nowrap;
+}
+#repair {
+  text-align: center;
+  padding: 6px;
+  color: var(--gold);
+  font-size: 13px;
+  background: linear-gradient(to right, #82702e88 var(--progress), #ffcb4a16 0);
+  margin: 7px 0;
+}
+.disabled #impact {
+  background: #eb4632;
+  box-shadow: 0 0 6px #fb5320;
+}
+.disabled #impact:after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: -12px;
+  width: 30px;
+  height: 3px;
+  background: #ff4833;
+  transform: rotate(-45deg);
+  box-shadow: 0 1px 2px #250300;
+}
+.disabled #reload {
+  stroke: #ff4833;
+  stroke-dashoffset: 0 !important;
+}
 </style>
 </head>
 <body>
@@ -543,10 +625,13 @@ section button {
  </svg><div id="feedback"></div></div>
  <div id="impact"></div>
  <div id="alert"></div>
+ <div id="warning" hidden></div>
  <div id="damage"></div>
  <div id="panel">
   <div class="line"><svg viewBox="0 0 74 34"><path d="M1 19h7l4-5h8l3-8h5V3h9v3h6l5 4h23v3H48l-2 3 10 1 8 4H1zm3 4h57l-8 9H12zm9 2 3 4h34l3-4z" fill-rule="evenodd"/></svg><strong>先锋-01</strong><span id="hp">100</span><small>/ 100</small></div>
   <div class="bar"><div id="health"></div></div>
+  <div id="zones" aria-label="分区护甲"></div>
+  <div id="repair" hidden></div>
   <div class="speed"><b id="speed">0</b> KM/H <em></em><svg viewBox="0 0 12 28"><path d="M2 12Q2 6 6 1q4 5 4 11v11H2zm0 13h8v2H2z"/></svg><span id="ready">已装填</span></div>
  </div>
  <nav><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 驾驶</span><span><i class="mouse"></i>移动瞄准</span><span><i class="mouse click"></i>左键开火</span><span><i class="mouse click right"></i><b id="zoomKey">右键开镜</b></span><span><kbd>Esc</kbd> 暂停</span></nav>
@@ -1080,20 +1165,26 @@ function tank(enemy) {
     ],
     0,
   );
+  const left = group(body),
+    right = group(body),
+    engine = group(body);
   for (let s of [-1, 1]) {
     const x = s * 1.57;
-    box(hull, rubber, x, 0.73, 0, 0.76, 1.32, 5.72);
+    const track = s < 0 ? left : right;
+    const belt = group(track);
+    track.belt = belt;
+    box(track, rubber, x, 0.73, 0, 0.76, 1.32, 5.72);
     for (let i = -3; i <= 3; i++) {
       const y = abs(i) === 3 ? 0.82 : 0.62;
-      cyl(hull, rubber, x, y, i * 0.9, 0.51, 0.79, 'x');
-      cyl(hull, edge, x + s * 0.4, y, i * 0.9, 0.39, 0.08, 'x');
-      cyl(hull, dark, x + s * 0.44, y, i * 0.9, 0.21, 0.1, 'x');
+      cyl(track, rubber, x, y, i * 0.9, 0.51, 0.79, 'x');
+      cyl(track, edge, x + s * 0.4, y, i * 0.9, 0.39, 0.08, 'x');
+      cyl(track, dark, x + s * 0.44, y, i * 0.9, 0.21, 0.1, 'x');
     }
     for (let i = -15; i <= 15; i++) {
       let a = (i * pi) / 30;
       for (let side of [-1, 1]) {
         box(
-          hull,
+          belt,
           0x3b3b36,
           x,
           0.74 + 0.67 * sin(a),
@@ -1104,7 +1195,7 @@ function tank(enemy) {
         ).rotation.x = -side * a;
         if (i % 2 === 0)
           box(
-            hull,
+            belt,
             0x171914,
             x,
             0.74 + 0.733 * sin(a),
@@ -1115,25 +1206,27 @@ function tank(enemy) {
           ).rotation.x = -side * a;
       }
     }
+    bake(belt);
     for (let i = -4; i <= 4; i++) {
-      box(hull, base, s * 1.96, 1.21, i * 0.69, 0.13, 0.65, 0.67, paint);
-      box(hull, dark, s * 2.03, 1.4, i * 0.69, 0.04, 0.09, 0.29);
+      box(track, base, s * 1.96, 1.21, i * 0.69, 0.13, 0.65, 0.67, paint);
+      box(track, dark, s * 2.03, 1.4, i * 0.69, 0.04, 0.09, 0.29);
     }
-    box(hull, base, x, 1.48, 0, 0.98, 0.15, 6.76, paint);
-    box(hull, dark, x, 1.28, 3.32, 0.93, 0.52, 0.08);
-    box(hull, base, x, 1.6, 2.08, 0.76, 0.28, 1.82, paint);
-    for (let z of [1.43, 2.65]) box(hull, edge, x, 1.76, z, 0.78, 0.05, 0.075);
-    box(hull, dark, x, 1.48, 3.41, 0.57, 0.25, 0.11);
-    box(hull, 0xea3418, x, 1.48, 3.48, 0.32, 0.105, 0.04);
-    cyl(hull, dark, s * 0.94, 0.98, 3.21, 0.21, 0.42, 'z');
-    cyl(hull, 0x10100e, s * 0.94, 0.98, 3.43, 0.15, 0.02, 'z');
-    box(hull, 0x232620, s * 0.55, 1.651, 2.16, 1.03, 0.032, 1.34);
-    for (let i = 0; i < 14; i++) box(hull, edge, s * 0.55, 1.69, 1.58 + i * 0.091, 1, 0.05, 0.043);
+    box(track, base, x, 1.48, 0, 0.98, 0.15, 6.76, paint);
+    box(track, dark, x, 1.28, 3.32, 0.93, 0.52, 0.08);
+    box(track, base, x, 1.6, 2.08, 0.76, 0.28, 1.82, paint);
+    for (let z of [1.43, 2.65]) box(track, edge, x, 1.76, z, 0.78, 0.05, 0.075);
+    box(track, dark, x, 1.48, 3.41, 0.57, 0.25, 0.11);
+    box(track, 0xea3418, x, 1.48, 3.48, 0.32, 0.105, 0.04);
+    bake(track);
+    cyl(engine, dark, s * 0.94, 0.98, 3.21, 0.21, 0.42, 'z');
+    cyl(engine, 0x10100e, s * 0.94, 0.98, 3.43, 0.15, 0.02, 'z');
+    box(engine, 0x232620, s * 0.55, 1.651, 2.16, 1.03, 0.032, 1.34);
+    for (let i = 0; i < 14; i++) box(engine, edge, s * 0.55, 1.69, 1.58 + i * 0.091, 1, 0.05, 0.043);
     for (let i = 0; i < 5; i++)
-      cyl(hull, 0x858570, s * (0.23 + i * 0.17), 1.4, 3.29, 0.035, 0.08, 'z', metal, 6);
+      cyl(engine, 0x858570, s * (0.23 + i * 0.17), 1.4, 3.29, 0.035, 0.08, 'z', metal, 6);
   }
-  box(hull, dark, 0, 0.88, 3.24, 1.18, 0.31, 0.17);
-  for (let i = -3; i <= 3; i++) box(hull, edge, i * 0.155, 0.88, 3.34, 0.073, 0.27, 0.09);
+  box(engine, dark, 0, 0.88, 3.24, 1.18, 0.31, 0.17);
+  for (let i = -3; i <= 3; i++) box(engine, edge, i * 0.155, 0.88, 3.34, 0.073, 0.27, 0.09);
   box(hull, edge, 0, 1.24, 3.32, 1.48, 0.08, 0.12);
   for (let x of [-1, 1]) {
     box(hull, edge, x * 1.56, 1.04, 3.36, 0.83, 0.065, 0.1);
@@ -1143,6 +1236,7 @@ function tank(enemy) {
     for (let k of [0.23, 0.93]) box(turret, edge, x * k, 0.89, 1.25, 0.042, 0.19, 0.05);
   }
   cyl(hull, dark, 0, 1.67, -0.32, 1.35, 0.21);
+  bake(engine);
   bake(hull);
   plate(
     turret,
@@ -1197,7 +1291,59 @@ function tank(enemy) {
   );
   label.position.set(0.62, 0.53, 2.055);
   turret.add(label);
-  return { body, turret, gun, enemy };
+  const modules = { left, right, gun, turret, engine, hull };
+  const surfaces = [];
+  // Only solid model geometry participates in hit testing. Exclude the ground shadow and decals.
+  for (const [id, node] of Object.entries(modules)) {
+    const meshes = node.children.filter((m) => m.isMesh && m !== label);
+    if (node.belt) meshes.push(...node.belt.children);
+    for (const mesh of meshes) {
+      mesh.userData.module = id;
+      mesh.material = mesh.material.clone();
+      surfaces.push(mesh);
+    }
+    if (node.belt) {
+      const s = id === 'left' ? -1 : 1;
+      const broken = group(node);
+      for (let i = 0; i < 10; i++) {
+        const pad = box(
+          broken,
+          0x453831,
+          s * (1.57 + i * 0.038),
+          0.12 + max(0, 3 - i) * 0.23,
+          3.18 + i * 0.2,
+          0.85,
+          0.13,
+          0.206,
+        );
+        pad.rotation.set(i < 4 ? 0.82 : 0.08, s * i * 0.032, 0.12 * sin(i * 2));
+      }
+      bake(broken);
+      broken.visible = false;
+      node.broken = broken;
+    }
+  }
+  return { body, turret, gun, enemy, modules, surfaces };
+}
+
+// Each vehicle owns its material tints. Damage must not recolor other tanks.
+function showDamage(u, id, stage) {
+  for (const mesh of u.surfaces) {
+    if (mesh.userData.module !== id) continue;
+    mesh.material.color.setHex([0xffffff, 0xbf9675, 0x775247, 0x443332][stage]);
+    mesh.material.emissive.setHex([0, 0x130700, 0x260a02, 0x100300][stage]);
+  }
+  const node = u.modules[id];
+  if (node.belt) {
+    node.belt.visible = stage < 3;
+    node.belt.position.y = -0.065 * stage;
+    node.belt.position.x = (id === 'left' ? -1 : 1) * stage * 0.075;
+    node.broken.visible = stage === 3;
+  }
+  if (id === 'gun') {
+    // Visual deformation stays separate from the aiming pivot.
+    for (const m of node.children) m.rotation.x = stage === 3 ? -0.28 : 0;
+  }
 }
 
 </script>
@@ -1244,6 +1390,116 @@ for (const e of foes) {
   e.marker.className = 'marker';
   e.marker.innerHTML = '<i></i><div></div><span></span>';
   $('markers').append(e.marker);
+}
+// Arcade balance values. Each hit consumes one of three armor segments in that zone.
+const zones = {
+  left: { name: '左履带', shield: 0.58, failure: '断裂' },
+  engine: { name: '动力舱', shield: 0.3, failure: '失速' },
+  right: { name: '右履带', shield: 0.58, failure: '断裂' },
+  turret: { name: '炮塔', shield: 0.37, failure: '转向迟缓' },
+  hull: { name: '车体', shield: 0.32, failure: '护甲耗尽' },
+  gun: { name: '炮身', shield: 0.61, failure: '失效' },
+};
+const zoneIDs = Object.keys(zones);
+const repairDuration = 4,
+  normalSensitivity = 0.8;
+const aimFactor = [1, 0.78, 0.55, 0.34],
+  rotationFactor = [1, 0.82, 0.59, 0.3];
+let repairTime = 0,
+  warningUntil = 0;
+for (const id of zoneIDs) {
+  const row = document.createElement('div');
+  row.id = 'zone-' + id;
+  row.innerHTML = '<span>' + zones[id].name + '</span><b></b><i></i>';
+  $('zones').append(row);
+}
+
+function mobility(u) {
+  return [1, 0.8, 0.52, 0][max(u.wear.left, u.wear.right)] * [1, 0.82, 0.56, 0.24][u.wear.engine];
+}
+function resetArmor(u) {
+  u.wear = {};
+  for (const id of zoneIDs) {
+    u.wear[id] = 0;
+    showDamage(u, id, 0);
+  }
+}
+function applyHit(u, id) {
+  const zone = zones[id],
+    before = u.wear[id];
+  const absorbed = (zone.shield * (3 - before)) / 3;
+  const lost = Math.round((u.enemy ? 44 : 14) * (1 - absorbed));
+  u.hp = max(0, u.hp - lost);
+  const stage = (u.wear[id] = min(3, before + 1));
+  showDamage(u, id, stage);
+  if (!mobility(u)) u.speed = 0;
+  if (!u.hp) u.body.visible = false;
+  const state = stage === 3 ? zone.failure : ['', '轻损', '重损'][stage];
+  if (u.enemy) {
+    $('feedback').textContent = u.hp ? zone.name + state + '  −' + lost : '击毁 +1';
+    noticeTime = clock + 1.35;
+  } else {
+    // Keep the exterior hidden while looking through the scope, even on taking damage.
+    damage = 1;
+    $('warning').textContent = zone.name + state + '　耐久 −' + lost;
+    warningUntil = clock + 2;
+  }
+}
+function updateRepair(dt) {
+  const eligible =
+    keys.has('KeyR') &&
+    !trigger &&
+    abs(player.speed) < 0.2 &&
+    !['KeyW', 'KeyS', 'KeyA', 'KeyD'].some((k) => keys.has(k)) &&
+    zoneIDs.some((id) => player.wear[id]);
+  repairTime = eligible ? repairTime + dt : 0;
+  if (repairTime >= repairDuration) {
+    resetArmor(player);
+    repairTime = 0;
+    $('warning').textContent = '抢修完成';
+    warningUntil = clock + 1.5;
+  }
+}
+
+// Cast only through the distance traveled this frame. Model-space parts follow the
+// live hull, turret and gun, including when the player's exterior is hidden in scope.
+const hitRay = new T.Raycaster(),
+  contacts = [];
+function contactWith(u, from, dir, limit) {
+  hitRay.set(from, dir);
+  hitRay.far = limit;
+  if (
+    hitRay.ray.distanceSqToPoint(u.body.position) > 81 ||
+    from.distanceToSquared(u.body.position) > (limit + 9) ** 2
+  )
+    return null;
+  u.body.updateWorldMatrix(true, true);
+  contacts.length = 0;
+  for (const mesh of u.surfaces) {
+    if (mesh.parent.visible) mesh.raycast(hitRay, contacts);
+  }
+  let nearest = null;
+  for (const c of contacts) if (!nearest || c.distance < nearest.distance) nearest = c;
+  return nearest;
+}
+
+function smoke(u, dt) {
+  if (!u.hp || (!u.enemy && scoped)) return;
+  for (const id of zoneIDs) {
+    const stage = u.wear[id];
+    if (stage < 2 || Math.random() > dt * (stage === 3 ? 5 : 1.75)) continue;
+    const offset = {
+      left: [-1.83, 0.95, 2.7],
+      right: [1.83, 0.95, 2.7],
+      gun: [0, 0, -3.2],
+      engine: [0, 1.72, 2.2],
+      hull: [0.9, 1, 3.32],
+      turret: [-0.68, 1, 0.74],
+    }[id];
+    const pos = u.modules[id].localToWorld(new V(...offset));
+    puff(pos, stage === 3 ? 0x1e1c18 : 0x655e51, stage === 3 ? 1.45 : 1, 1.25, 0.62);
+    if (stage === 3 && Math.random() < 0.4) puff(pos, 0xff8b23, 0.62, 0.26, 0.9, true);
+  }
 }
 function updateLens() {
   const baseFov = camera.aspect < 1.3 ? 64 : 54;
@@ -1309,14 +1565,17 @@ function reset() {
       z,
       angle,
       bearing: i ? angle : 0,
-      hp: i ? 2 : 100,
+      hp: 100,
       speed: 0,
       wait: i ? 9 + i * 2 : 0,
       kick: 0,
     });
+    resetArmor(u);
     u.body.visible = true;
     pose(u);
   });
+  repairTime = warningUntil = 0;
+  $('warning').textContent = '';
   yaw = 0;
   pitch = 0.145;
   ride = travelPhase = scopePitch = 0;
@@ -1375,6 +1634,7 @@ function toggleAudio() {
 }
 function stop(state) {
   mode = state;
+  repairTime = 0;
   keys.clear();
   trigger = false;
   audio?.suspend();
@@ -1383,7 +1643,7 @@ function stop(state) {
   $('resume').hidden = state !== 'paused';
   $('headline').textContent = { paused: '战斗暂停', victory: '山谷已占领', defeat: '战车被击毁' }[state];
   $('result').textContent =
-    '已击毁 ' + foes.filter((u) => !u.hp).length + ' / 5　 ·　 剩余装甲 ' + player.hp + '%';
+    '已击毁 ' + foes.filter((u) => !u.hp).length + ' / 5　 ·　 整车耐久 ' + player.hp + '%';
 }
 function capture() {
   if (document.pointerLockElement) return;
@@ -1410,6 +1670,7 @@ $('restart').onclick = () => {
 };
 addEventListener('keydown', (e) => {
   if (e.repeat) return;
+  if (['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(e.code)) repairTime = 0;
   if (e.code === 'KeyM') toggleAudio();
   if (e.code === 'KeyP' || e.code === 'Escape') {
     if (mode === 'play') stop('paused');
@@ -1420,7 +1681,10 @@ addEventListener('keydown', (e) => {
     enableAudio();
   }
 });
-addEventListener('keyup', (e) => keys.delete(e.code));
+addEventListener('keyup', (e) => {
+  keys.delete(e.code);
+  if (e.code === 'KeyR') repairTime = 0;
+});
 addEventListener('blur', () => {
   if (mode === 'play') stop('paused');
 });
@@ -1449,6 +1713,7 @@ $('world').addEventListener('mousedown', (e) => {
     return;
   }
   active = true;
+  repairTime = 0;
   trigger = true;
   if (!player.wait) shoot(player);
 });
@@ -1467,7 +1732,7 @@ function limitView() {
 document.addEventListener('mousemove', (e) => {
   if (mode !== 'play' || (!document.pointerLockElement && e.target !== $('world'))) return;
   dirty = true;
-  const scale = scoped ? 1 / magnification : 1;
+  const scale = (normalSensitivity * aimFactor[player.wear.gun]) / (scoped ? magnification : 1);
   const dy = clamp(e.movementY, -90, 90) * 0.0017 * scale;
   yaw += clamp(e.movementX, -130, 130) * 0.0026 * scale;
   if (scoped) scopePitch = clamp(scopePitch + dy, -0.25, 0.18);
@@ -1499,12 +1764,14 @@ function wrap(a) {
 function steer(dt) {
   const key = (k) => Number(keys.has('Key' + k)),
     p = player;
-  const turn = (key('D') - key('A')) * dt * 1.13;
+  const movement = mobility(p);
+  const turn = (key('D') - key('A')) * dt * 1.13 * movement;
   p.angle += turn;
   if (!scoped && clock - aimTime > 0.25) yaw += turn;
   if (!scoped && clock - aimTime > 1.1 && key('W') && !turn && abs(wrap(p.angle - yaw)) < 0.55)
     yaw += wrap(p.angle - yaw) * (1 - Math.exp(-1.45 * dt));
-  p.speed += (key('W') * 13 - key('S') * 8 - p.speed) * (1 - Math.exp(-dt * 3));
+  p.speed += ((key('W') * 13 - key('S') * 8) * movement - p.speed) * (1 - Math.exp(-dt * 3));
+  if (!movement) p.speed = 0;
   $('alert').textContent = '';
   const oldX = p.x,
     oldZ = p.z,
@@ -1564,12 +1831,8 @@ function targetRange() {
   let d = trace(camera.position, ray, 260);
   for (let u of foes) {
     if (!u.hp) continue;
-    temp
-      .copy(u.body.position)
-      .add(new V(0, 1.46, 0))
-      .sub(camera.position);
-    const t = temp.dot(ray);
-    if (t > 0 && t < d && temp.lengthSq() - t * t < 5.7) d = t;
+    const contact = contactWith(u, camera.position, ray, d);
+    if (contact) d = contact.distance;
   }
   return d;
 }
@@ -1579,12 +1842,13 @@ function trackAim(p, dt) {
   p.body.worldToLocal(temp).sub(p.turret.position);
   temp.y -= 0.48;
   const horizontal = hypot(temp.x, temp.z);
+  const slew = traverseSpeed * rotationFactor[p.wear.turret];
   const turn = wrap(atan2(-temp.x, -temp.z) - p.turret.rotation.y);
   const lift = clamp(atan2(temp.y, horizontal), -0.2, 0.29) - p.gun.rotation.x;
-  p.turret.rotation.y += clamp(turn, -traverseSpeed * dt, traverseSpeed * dt);
+  p.turret.rotation.y += clamp(turn, -slew * dt, slew * dt);
   p.gun.rotation.x += clamp(lift, -elevationSpeed * dt, elevationSpeed * dt);
   // Keep rendering until the gun settles even before the first drive or shot.
-  if (abs(turn) > traverseSpeed * dt || abs(lift) > elevationSpeed * dt) dirty = true;
+  if (abs(turn) > slew * dt || abs(lift) > elevationSpeed * dt) dirty = true;
   p.gun.updateWorldMatrix(true, false);
   gunAxis.set(0, 0, -1).transformDirection(p.gun.matrixWorld);
   p.bearing = atan2(gunAxis.x, -gunAxis.z);
@@ -1597,7 +1861,7 @@ function trackAim(p, dt) {
   $('impact').style.top = (1 - y) * 50 + '%';
   $('impact').classList.toggle(
     'tracking',
-    abs(turn) > traverseSpeed * dt + 0.012 || abs(lift) > elevationSpeed * dt + 0.009,
+    abs(turn) > slew * dt + 0.012 || abs(lift) > elevationSpeed * dt + 0.009,
   );
 }
 function trace(from, dir, limit) {
@@ -1616,21 +1880,30 @@ function trace(from, dir, limit) {
 }
 function enemyAI(u, dt, i) {
   const d = distance(player, u);
-  u.bearing = atan2(player.x - u.x, u.z - player.z);
+  const wanted = atan2(player.x - u.x, u.z - player.z);
+  const maxTurn = dt * traverseSpeed * rotationFactor[u.wear.turret];
+  u.bearing += clamp(wrap(wanted - u.bearing), -maxTurn, maxTurn);
+  const movement = mobility(u);
   const desired = u.bearing + (d < 26 ? 1.68 : d < 50 ? 0.87 : 0.19) * (i % 2 ? 1 : -1);
-  u.angle += clamp(wrap(desired - u.angle), -dt * 0.54, dt * 0.54);
-  u.speed = clock < 4 ? 0 : 3.3;
+  u.angle += movement * clamp(wrap(desired - u.angle), -dt * 0.54, dt * 0.54);
+  u.speed = clock < 4 ? 0 : 3.3 * movement;
   drive(u, dt);
   pose(u);
-  if (d < 90 && !u.wait) {
+  if (d < 90 && !u.wait && u.wear.gun < 3 && abs(wrap(wanted - u.bearing)) < 0.12) {
     const target = player.body.position.clone();
-    target.y += 1.48;
+    target.y += rand(0.45, 2.7);
     const from = u.body.position.clone();
     from.y += 2.2;
     const dir = target.clone().sub(from).normalize();
     if (trace(from, dir, d) >= d - 1) {
-      target.x += rand(-3.5, 3.5);
-      target.z += rand(-3.5, 3.5);
+      // Give small, animated parts a chance to receive hits in ordinary play.
+      if (player.wear.gun < 3 && rand() < 0.11) {
+        target.set(rand(-0.16, 0.16), rand(-0.15, 0.15), rand(-4.5, -1));
+        player.gun.localToWorld(target);
+      } else {
+        target.x += rand(-3.5, 3.5);
+        target.z += rand(-3.5, 3.5);
+      }
       shoot(u, target);
     } else u.wait = 0.6;
   }
@@ -1663,6 +1936,7 @@ function removeEffect(e) {
   if (e.m.isSprite) e.m.material.dispose();
 }
 function shoot(u, target) {
+  if (!u.hp || u.wear.gun === 3 || u.wait > 0) return;
   u.wait = u.enemy ? rand(5.5, 8) : cooldown;
   u.kick = 1;
   const from = u.gun.localToWorld(new V(0, 0, -0.5)),
@@ -1691,6 +1965,7 @@ function explode(p, big) {
   }
 }
 function effects(dt) {
+  for (const u of units) smoke(u, dt);
   for (let i = particles.length - 1; i >= 0; i--) {
     const e = particles[i];
     e.age += dt;
@@ -1708,16 +1983,15 @@ function effects(dt) {
     const r = rounds[i],
       p = r.m.position;
     let step = min(r.left, dt * (r.u.enemy ? 54 : 112)),
-      hit = null;
+      hit = null,
+      zone = null;
     for (const u of units) {
       if (!u.hp || u.enemy === r.u.enemy) continue;
-      temp.copy(u.body.position).sub(p);
-      temp.y += 1.38;
-      const t = clamp(temp.dot(r.dir), 0, step);
-      temp.addScaledVector(r.dir, -t);
-      if (temp.x ** 2 + temp.z ** 2 + (temp.y * 1.44) ** 2 < 5.8) {
-        step = t;
+      const contact = contactWith(u, p, r.dir, step);
+      if (contact) {
+        step = contact.distance;
         hit = u;
+        zone = contact.object.userData.module;
       }
     }
     p.addScaledVector(r.dir, step);
@@ -1728,14 +2002,7 @@ function effects(dt) {
     }
     removeEffect(r);
     rounds.splice(i, 1);
-    if (hit) {
-      hit.hp = max(0, hit.hp - (hit.enemy ? 1 : 10));
-      hit.body.visible = hit.hp > 0;
-      if (hit.enemy) {
-        $('feedback').textContent = hit.hp ? '命中' : '击毁 +1';
-        noticeTime = clock + 1.1;
-      } else damage = 1;
-    }
+    if (hit) applyHit(hit, zone);
     explode(p, hit && !hit.hp);
     if (!player.hp || !foes.some((e) => e.hp)) {
       stop(player.hp ? 'victory' : 'defeat');
@@ -1857,6 +2124,39 @@ function instruments() {
   r.fill();
   r.restore();
 }
+function armorHud() {
+  const disabled = player.wear.gun === 3;
+  const stopped = !mobility(player);
+  let damaged = false;
+  for (const id of zoneIDs) {
+    const row = $('zone-' + id),
+      stage = player.wear[id];
+    if (stage) damaged = true;
+    if (Number(row.dataset.stage) === stage) continue;
+    row.dataset.stage = stage;
+    row.querySelector('b').textContent = stage === 3 ? '×' : 3 - stage;
+    row.style.setProperty('--armor', ((3 - stage) * 100) / 3 + '%');
+  }
+  $('repair').hidden = !damaged;
+  $('repair').textContent = repairTime
+    ? '抢修中　' + (repairDuration - repairTime).toFixed(1) + ' s'
+    : '停车长按 R 抢修';
+  $('repair').style.setProperty('--progress', (100 * repairTime) / repairDuration + '%');
+  if (clock > warningUntil)
+    $('warning').textContent = [
+      stopped ? '履带断裂 · 无法移动' : '',
+      disabled ? '炮身失效 · 无法开火' : '',
+    ]
+      .filter(Boolean)
+      .join('　');
+  $('warning').hidden = !$('warning').textContent;
+  $('hud').classList.toggle('disabled', disabled);
+  $('ready').textContent = disabled
+    ? '无法开火'
+    : player.wait
+      ? '装填 ' + player.wait.toFixed(1) + 's'
+      : '已装填';
+}
 function hud() {
   instruments();
   $('remaining').textContent = '0' + foes.filter((u) => u.hp).length;
@@ -1864,7 +2164,7 @@ function hud() {
   $('health').style.width = player.hp + '%';
   $('health').style.backgroundColor = player.hp > 30 ? '' : '#ff6044';
   $('speed').textContent = Math.round(abs(player.speed) * 3.6);
-  $('ready').textContent = player.wait ? '装填 ' + player.wait.toFixed(1) + 's' : '已装填';
+  armorHud();
   $('reload').style.strokeDashoffset = (157.1 * player.wait) / cooldown;
   $('damage').style.opacity = damage;
   if (clock > noticeTime) $('feedback').textContent = '';
@@ -1887,7 +2187,7 @@ function hud() {
     if (marker.hidden) continue;
     marker.style.left = (temp.x + 1) * 50 + '%';
     marker.style.top = 'calc(' + (1 - temp.y) * 50 + '% - 26px)';
-    marker.style.setProperty('--life', e.hp * 50 + '%');
+    marker.style.setProperty('--life', e.hp + '%');
     marker.lastChild.textContent = Math.round(d) + ' m';
   }
 }
@@ -1912,6 +2212,7 @@ function loop(now) {
     u.kick *= Math.exp(-6 * dt);
   }
   steer(dt);
+  updateRepair(dt);
   if (audio) {
     motor.frequency.value = 35 + abs(player.speed) * 2.6;
     volume.gain.value = 0.024 + abs(player.speed) * 0.004;
