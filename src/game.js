@@ -192,6 +192,7 @@ function pose(u) {
 function reset() {
   for (let e of [...rounds, ...particles]) removeEffect(e);
   rounds.length = particles.length = 0;
+  clearPrints();
   units.forEach((u) => (u.hp = 0));
   [
     [0, 52, -0.28],
@@ -220,6 +221,13 @@ function reset() {
       wait: i ? 9 + i * 2 : 0,
       kick: 0,
     });
+    u.previousX = x;
+    u.previousZ = z;
+    u.previousAngle = angle;
+    for (const node of [u.modules.left, u.modules.right]) {
+      node.lastPrint = null;
+      node.belt.userData.phase.value = 0;
+    }
     resetArmor(u);
     u.body.visible = true;
     pose(u);
@@ -403,6 +411,7 @@ function drive(u, dt) {
     u.speed = 0;
     if (!u.enemy) $('alert').textContent = hypot(x, z) > radius ? '已到达战区边界' : '前方受阻';
   }
+  updateTreads(u);
   if (abs(u.speed) > 2 && Math.random() < dt * 12) {
     const p = new V(rand(-1.7, 1.7), 0.34, 2.55).applyMatrix4(u.body.matrixWorld);
     puff(p, 0xbfa783, 1.45, 0.68, 0.28);
@@ -438,7 +447,7 @@ function steer(dt) {
   pivot.set(0, 0.48, 0);
   p.turret.localToWorld(pivot);
   sun.target.position.copy(p.body.position);
-  sun.position.copy(sun.target.position).add(temp.set(-62, 82, -35));
+  sun.position.copy(sun.target.position).add(lightOffset);
   limitView();
   if (scoped) {
     camera.position.copy(pivot);
@@ -842,15 +851,27 @@ function hud() {
   }
 }
 let last = performance.now();
+let slowFrames = 0,
+  quickFrames = 0;
+function adjustQuality(interval) {
+  if (!active || clock < 0.35 || mode !== 'play') return;
+  // Hysteresis avoids a permanent loss of detail after one long shader compilation.
+  slowFrames = interval > 0.065 ? slowFrames + 1 : 0;
+  quickFrames = interval < 0.024 ? quickFrames + 1 : 0;
+  if (slowFrames >= 4 && quality > 0.56) {
+    quality = max(0.56, quality * 0.8);
+  } else if (quickFrames >= 120 && quality < 1) {
+    quality = min(1, quality + 0.1);
+  } else return;
+  slowFrames = quickFrames = 0;
+  resize();
+}
 function loop(now) {
   requestAnimationFrame(loop);
   const interval = (now - last) / 1000,
     dt = clamp(interval, 0, 0.1);
   last = now;
-  if (active && clock > 0.35 && interval > 0.09 && quality > 0.55) {
-    quality *= 0.8;
-    resize();
-  }
+  adjustQuality(interval);
   if (mode !== 'play' || (!active && !dirty)) return;
   dirty = false;
   if (active) clock += dt;

@@ -24,10 +24,10 @@ function createRenderer() {
 }
 const renderer = createRenderer();
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = T.PCFShadowMap;
+renderer.shadowMap.type = T.PCFSoftShadowMap;
 const scene = new T.Scene(),
   camera = new T.PerspectiveCamera(54, 1, 0.18, 620);
-scene.fog = new T.FogExp2(0xb9b6a5, 0.0053);
+scene.fog = new T.FogExp2(0xb1bfca, 0.0068);
 const resources = new Promise((resolve) => {
   T.DefaultLoadingManager.onLoad = resolve;
 });
@@ -37,13 +37,15 @@ function texture(name, repeat = 1) {
   map.colorSpace = T.SRGBColorSpace;
   map.wrapS = map.wrapT = T.RepeatWrapping;
   map.repeat.set(repeat, repeat);
-  map.anisotropy = 2;
+  map.anisotropy = name === 'road.jpg' ? 2 : 1;
   return map;
 }
 const skyMap = texture('alpine.jpg'),
   armor = texture('armor.jpg', 0.23),
   soil = texture('road.jpg'),
   grass = texture('grass.jpg');
+const grit = texture('grit.jpg');
+grit.colorSpace = T.NoColorSpace;
 skyMap.wrapT = T.ClampToEdgeWrapping;
 const sky = new T.Mesh(
   new T.SphereGeometry(490, 64, 32),
@@ -54,20 +56,32 @@ const sky = new T.Mesh(
     vertexShader:
       'varying vec3 dir; void main(){dir=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
     fragmentShader: `uniform sampler2D panorama; varying vec3 dir;
- void main(){vec3 d=normalize(dir);gl_FragColor=texture2D(panorama,vec2(.5+atan(d.x,-d.z)/6.283185,(asin(d.y)*1.25+.315)/1.31));
+ void main(){
+   vec3 d=normalize(dir);
+   vec2 uv=vec2(.5+atan(d.x,-d.z)/6.283185,(asin(d.y)*1.27+.323)/1.31);
+   vec3 skyColor=texture2D(panorama,uv).rgb;
+   // Sunlit haze over the distant pass.
+   float h=max(dot(d,normalize(vec3(-.52,.255,-1.))),0.);
+   vec3 sunTint=vec3(1.,.75,.45);
+   vec3 air=mix(vec3(.57,.67,.8),vec3(1.,.82,.55),pow(h,10.));
+   skyColor=mix(skyColor*vec3(.77,.91,1.08),air,.47*exp(-max(d.y,0.)*10.));
+   skyColor+=sunTint*(.33*pow(h,12.)+.7*pow(h,90.)+1.5*pow(h,1100.));
+   gl_FragColor=vec4(skyColor,1.);
  #include <colorspace_fragment>
  }`,
   }),
 );
-sky.renderOrder = -10;
+sky.renderOrder = 10;
 scene.add(sky);
-const sun = new T.DirectionalLight(0xffe1aa, 2.7);
+const sun = new T.DirectionalLight(0xffe0a7, 4.65);
 sun.castShadow = true;
-Object.assign(sun.shadow.camera, { left: -50, right: 50, top: 50, bottom: -50, near: 1, far: 230 });
-sun.shadow.mapSize.set(1536, 1536);
-sun.shadow.bias = -0.00025;
+Object.assign(sun.shadow.camera, { left: -37, right: 37, top: 37, bottom: -37, near: 1, far: 230 });
+const shadowSize = 1536;
+sun.shadow.mapSize.set(shadowSize, shadowSize);
+const lightOffset = new V(-46, 49, -87);
+sun.shadow.bias = -0.00012;
 sun.shadow.normalBias = 0.03;
-scene.add(sun, sun.target, new T.HemisphereLight(0xe3efff, 0xb29b7f, 1.62));
+scene.add(sun, sun.target, new T.HemisphereLight(0xc7deff, 0xb2977f, 1.52));
 const mainRoad = (z) => 6 * sin((z - 52) * 0.051);
 const trail = (x, z) => min(abs(x - mainRoad(z)), abs(z + 17 - 9 * sin(x * 0.033)) * 1.23);
 function ground(x, z) {
@@ -95,29 +109,62 @@ for (let i = 0; i < pos.count; i++) {
 }
 field.setAttribute('color', new T.Float32BufferAttribute(shades, 3));
 field.computeVertexNormals();
-const earth = new T.MeshLambertMaterial({ map: grass, vertexColors: true });
-earth.onBeforeCompile = (s) => {
-  s.uniforms.dirt = { value: soil };
-  s.fragmentShader =
-    'uniform sampler2D dirt;\n' +
-    s.fragmentShader
+// The broad colour variation and close grain use different repeat periods.
+// The relief map is linear data; the other maps are sRGB albedos.
+const earth = new T.MeshPhongMaterial({
+  map: grass,
+  vertexColors: true,
+  shininess: 12,
+  specular: 0x302c27,
+});
+earth.onBeforeCompile = (shader) => {
+  shader.uniforms.dirt = { value: soil };
+  shader.uniforms.relief = { value: grit };
+  shader.fragmentShader =
+    'uniform sampler2D dirt, relief;\n' +
+    shader.fragmentShader
       .replace(
         '#include <map_fragment>',
         `
- vec3 turf=texture2D(map,vMapUv).rgb;
- vec3 sand=texture2D(dirt,vMapUv).rgb;
- vec2 world=vMapUv*10.;
- float roadWidth=min(abs(world.x-6.*sin((world.y-52.)*.051)),abs(world.y+17.-9.*sin(world.x*.033))*1.23);
- float track=1.-smoothstep(.13,.6,abs(roadWidth-1.6)+sand.g*.36);
- sand*=1.-track*(.23+.08*sin(world.y*22.));
- float weight=smoothstep(.06,.92,vColor.r+(sand.g-.22)*1.4);
- diffuseColor.rgb*=mix(turf,sand*vColor.b,weight)*vColor.g;
- `,
+     vec2 world=vMapUv*10.;
+     vec2 stoneUV=world*.27;
+     vec3 turf=texture2D(map,vMapUv).rgb;
+     vec3 broad=texture2D(map,world*.019).rgb;
+     vec3 pebbles=texture2D(dirt,stoneUV).rgb;
+     vec3 dirtColor=texture2D(dirt,world*.082).rgb;
+     vec3 gritNormal=texture2D(relief,stoneUV).rgb*2.-1.;
+     float roadX=world.x-6.*sin((world.y-52.)*.051);
+     float roadZ=(world.y+17.-9.*sin(world.x*.033))*1.23;
+     float across=min(abs(roadX),abs(roadZ))+.13*sin(world.y*1.8)+.23*(pebbles.g-.25);
+     float along=abs(roadX)<abs(roadZ)?world.y:world.x;
+     float rut=1.-smoothstep(.24,.59,abs(across-1.61)+.16*turf.r);
+     float grooves=smoothstep(-.1,.55,sin(along*26.+across*3.));
+     float road=smoothstep(.10,.78,vColor.r+1.8*(dirtColor.g-turf.g)-.22);
+     vec3 meadow=turf*mix(vec3(.31,.54,.48),vec3(.86,.88,.56),smoothstep(.085,.29,broad.g));
+     vec3 gravel=mix(dirtColor,pebbles,.74)*(.52+broad.r*.98);
+     gravel*=1.-rut*(.27+.24*grooves);
+     gravel=mix(gravel,meadow,.58*smoothstep(.15,.38,turf.g)*(1.-smoothstep(.15,.95,across)));
+     diffuseColor.rgb*=mix(meadow,gravel,road)*vColor.g;
+   `,
       )
-      .replace('#include <color_fragment>', '');
+      .replace('#include <color_fragment>', '')
+      .replace(
+        '#include <normal_fragment_maps>',
+        `
+     vec3 reliefVector=mat3(viewMatrix)*vec3(gritNormal.x,0.,-gritNormal.y);
+     normal=normalize(normal+reliefVector*mix(.19,.63,road));
+   `,
+      )
+      .replace(
+        '#include <specularmap_fragment>',
+        `
+     float specularStrength = road*(.16+.64*rut);
+   `,
+      );
 };
 const land = new T.Mesh(field, earth);
 land.receiveShadow = true;
+land.renderOrder = 1;
 scene.add(land);
 function group(parent, x = 0, y = 0, z = 0) {
   const g = new T.Group();
@@ -129,6 +176,25 @@ const metal = new T.MeshPhongMaterial({ vertexColors: true, shininess: 15, specu
   paint = new T.MeshPhongMaterial({ map: armor, vertexColors: true, shininess: 13, specular: 0x25251e }),
   stone = new T.MeshLambertMaterial({ map: soil, vertexColors: true });
 const cube = new T.BoxGeometry();
+const plaster = new T.MeshLambertMaterial({ map: soil, vertexColors: true });
+// Use the local wall and roof planes so the shingles follow each house's pitch.
+plaster.onBeforeCompile = (shader) => {
+  shader.fragmentShader = shader.fragmentShader.replace(
+    '#include <map_fragment>',
+    `
+    vec3 mottling=texture2D(map,vMapUv).rgb;
+    vec2 tileUV=vMapUv*vec2(17.,20.);
+    tileUV.x+=mod(floor(tileUV.y),2.)*.5;
+    vec2 tile=fract(tileUV);
+    vec2 aa=max(fwidth(vMapUv)*vec2(17.,20.),vec2(.012));
+    float joint=smoothstep(.0,.08+aa.x,tile.x)*smoothstep(.0,.15+aa.y,tile.y);
+    float variation=fract(sin(dot(floor(tileUV),vec2(24.2,7.1)))*347.1);
+    vec3 terracotta=vec3(.58+.16*variation+.17*tile.y)*(.47+.53*joint);
+    vec3 stucco=vec3(.67,.61,.48)*(.77+.63*mottling.r);
+    diffuseColor.rgb*=mix(terracotta,stucco,step(.85,vColor.r));
+  `,
+  );
+};
 function part(parent, geo, c, x, y, z, mat = metal) {
   const m = new T.Mesh(geo, mat);
   m.position.set(x, y, z);
@@ -148,7 +214,7 @@ function cyl(g, c, x, y, z, r, h, axis = 'y', mat, n = 16) {
   return m;
 }
 // Bake fixed subassemblies into one draw per surface, with world-scale UVs.
-function bake(g) {
+function bake(g, vehicle = false) {
   const batches = new Map();
   g.children.slice().forEach((m) => {
     if (!m.isMesh || !m.userData.tint) return;
@@ -159,11 +225,29 @@ function bake(g) {
     if (!batches.has(m.material))
       batches.set(m.material, { position: [], normal: [], color: [], uv: [] });
     const b = batches.get(m.material);
+    if (vehicle) {
+      // Distances to the four borders of each plate, for chipped paint at the edges.
+      b.border ??= [];
+      const local = new V(),
+        half = m.scale.clone().multiplyScalar(0.5);
+      const inverse = m.matrix.clone().invert();
+      for (let i = 0; i < p.count; i++) {
+        if (m.geometry !== cube) {
+          b.border.push(1, 1, 1, 1);
+          continue;
+        }
+        local.fromBufferAttribute(p, i).applyMatrix4(inverse).multiply(m.scale);
+        const side = Math.floor(i / 12);
+        const a = side === 0 ? 'z' : 'x',
+          c = side === 1 ? 'z' : 'y';
+        b.border.push(half[a] - local[a], half[a] + local[a], half[c] - local[c], half[c] + local[c]);
+      }
+    }
     for (let i = 0; i < p.count; i++) {
       b.position.push(p.getX(i), p.getY(i), p.getZ(i));
       b.normal.push(n.getX(i), n.getY(i), n.getZ(i));
       b.color.push(...m.userData.tint.toArray());
-      const f = m.material === stone ? 0.18 : 1;
+      const f = m.material === stone ? 0.44 : m.material === plaster ? 0.19 : 1;
       b.uv.push(
         f * (abs(n.getX(i)) > 0.65 ? p.getZ(i) : p.getX(i)),
         f * (abs(n.getY(i)) > 0.65 ? p.getZ(i) : p.getY(i)),
@@ -175,7 +259,10 @@ function bake(g) {
   for (const [mat, b] of batches) {
     const geo = new T.BufferGeometry();
     for (const key in b)
-      geo.setAttribute(key, new T.Float32BufferAttribute(b[key], key === 'uv' ? 2 : 3));
+      geo.setAttribute(
+        key,
+        new T.Float32BufferAttribute(b[key], key === 'uv' ? 2 : key === 'border' ? 4 : 3),
+      );
     const mesh = new T.Mesh(geo, mat);
     mesh.castShadow = mesh.receiveShadow = true;
     g.add(mesh);
@@ -191,13 +278,13 @@ function chalet(x, z, angle) {
   g.rotation.y = angle;
   const wall = 0xe0cfae,
     wood = 0x513828;
-  box(g, wall, 0, 2.7, 0, 10, 5.4, 7);
+  box(g, 0xfffafa, 0, 2.7, 0, 10, 5.4, 7, plaster);
+  const roof = x < -23 || x > 32 ? 0x889298 : 0xc57755;
   for (let s of [-1, 1]) {
-    box(g, 0x713d2e, 0, 6.35, s * 2, 11.6, 0.32, 4.85).rotation.x = s * 0.54;
-    for (let j = 0; j < 16; j++) {
-      box(g, 0x543427, 0, 7.584 - j * 0.153, s * (0.03 + j * 0.254), 11.55, 0.056, 0.08).rotation.x =
-        s * 0.54;
-    }
+    box(g, roof, 0, 6.35, s * 2, 11.6, 0.32, 4.85, plaster).rotation.x = s * 0.54;
+    box(g, wood, 0, 5.08, s * 4.11, 11.84, 0.18, 0.18);
+    cyl(g, 0x58473b, 0, 5.15, s * 4.22, 0.104, 11.72, 'x', metal, 8);
+    cyl(g, 0x58473b, 4.8 * s, 2.53, s * 3.72, 0.08, 5.17, 'y', metal, 8);
     for (let j = -5; j <= 5; j++) box(g, wood, j, 4.94, s * 3.86, 0.18, 0.18, 0.85).rotation.x = s * 0.54;
     box(g, wood, 0, 3.03, s * 3.51, 10.05, 0.14, 0.13);
     box(g, 0x786f5f, 0, 0.68, s * 3.5, 10.1, 1.1, 0.16, stone);
@@ -214,7 +301,15 @@ function chalet(x, z, angle) {
     }
     for (let i = 0; i < 11; i++) box(g, wood, s * 4.99, 5.42 + i * 0.2, 0, 0.1, 0.21, 7 - i * 0.62);
     box(g, wood, s * 5, 2.25, 0, 0.15, 3.6, 2.6);
+    for (let k = -4; k <= 4; k++) box(g, 0x352a20, s * 5.09, 2.25, k * 0.275, 0.025, 3.6, 0.026);
+    for (let k of [1.15, 3.43]) box(g, 0x78543b, s * 5.115, k, 0, 0.08, 0.18, 2.61);
+    for (let k of [-1, 1]) {
+      box(g, wood, s * 5.05, 3, k * 2.5, 0.13, 1.6, 1.07);
+      box(g, 0x243843, s * 5.125, 3, k * 2.5, 0.06, 1.33, 0.84);
+      box(g, wall, s * 5.17, 3, k * 2.5, 0.05, 0.05, 0.84);
+    }
   }
+  cyl(g, wood, 0, 7.72, 0, 0.17, 11.85, 'x', metal, 10);
   box(g, 0x8a7462, 3, 7, 0.7, 0.9, 3, 0.86, stone);
   box(g, wood, 3, 8.55, 0.7, 1.07, 0.18, 1.05);
   bake(g);
@@ -235,7 +330,16 @@ for (let i = 0; i < 108; i++) {
     z = rand(-106, 106),
     r = rand(0.6, 3.8);
   if (trail(x, z) < 8 || hypot(x, z - 52) < 17) continue;
-  const m = part(scenery, new T.DodecahedronGeometry(1, 1), 0x98979a, x, ground(x, z) - 0.4, z, stone);
+  const m = part(scenery, new T.DodecahedronGeometry(1, 1), 0xa6b3c9, x, ground(x, z) - 0.4, z, stone);
+  const points = m.geometry.attributes.position;
+  for (let j = 0; j < points.count; j++) {
+    const a = points.getX(j),
+      b = points.getY(j),
+      c = points.getZ(j);
+    const k = 1 + 0.13 * sin(5 * a + 6 * c + x) * cos(5 * b + z) + 0.08 * cos(7 * b - 8 * c);
+    points.setXYZ(j, k * a, k * b, k * c);
+  }
+  m.geometry.computeVertexNormals();
   m.scale.set(r, r * rand(0.52, 1.05), r * 0.94);
   m.rotation.set(rand(), rand(), rand());
   block(x, z, r * 0.82, r * 0.85);
@@ -252,7 +356,7 @@ for (let j = 0; j < 9; j++) {
   const z = 69 - j * 20,
     x = mainRoad(z) + 11,
     y = ground(x, z);
-  cyl(scenery, 0x493a28, x, y + 4, z, 0.14, 9);
+  cyl(scenery, 0x604b36, x, y + 4, z, 0.14, 9);
   for (let s of [0, 1]) {
     box(scenery, 0x53442e, x, y + 8 - s * 0.74, z, 3, 0.14, 0.17);
     for (let k of [-1, 1])
@@ -287,7 +391,7 @@ for (let [x, z, count] of [
 }
 bake(scenery);
 function instances(geo, mat, list, shadow) {
-  if (list.length > 600) {
+  if (list.length > 800) {
     const chunks = new Map();
     for (const item of list) {
       const e = item[0].elements,
@@ -307,6 +411,7 @@ function instances(geo, mat, list, shadow) {
   });
   mesh.castShadow = shadow;
   mesh.receiveShadow = true;
+  if (!shadow) mesh.renderOrder = 2;
   scene.add(mesh);
 }
 const dummy = new T.Object3D();
@@ -322,8 +427,9 @@ const trees = [[], [], []],
 function pine(x, z, h) {
   const list = trees[Math.floor(rand(0, 3))],
     a = rand(0, pi),
-    c = new T.Color(0xffffff).multiplyScalar(rand(0.58, 1.25));
-  for (let j = 0; j < 3; j++) place(list, x, ground(x, z) - 0.4, z, h * 0.48, h, a + (j * pi) / 3, c);
+    c = new T.Color(0xffffff).multiplyScalar(rand(0.45, 0.92));
+  for (let j = 0; j < 2; j++)
+    place(list, x, ground(x, z) - 0.35, z, h * (0.55 + 0.08 * cos(z)), h, a + (j * pi) / 2, c);
 }
 for (let i = 0; i < 1260; i++) {
   const x = rand(-165, 165),
@@ -344,51 +450,88 @@ for (let i = 0; i < 1260; i++) {
 trees.forEach((list, i) => {
   const treeMaterial = new T.MeshLambertMaterial({
     map: texture('fir' + i + '.png'),
-    alphaTest: 0.43,
+    alphaTest: 0.37,
     side: T.DoubleSide,
   });
   // Cut away trees between the chase camera and the player.
   treeMaterial.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader.replace(
-      '#include <project_vertex>',
-      `
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <beginnormal_vertex>',
+        `
+      vec3 objectNormal=normalize(vec3(position.x*1.8,.55+position.y,.18));
+    `,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `
    #include <project_vertex>
    vec3 treeCenter=(modelViewMatrix*instanceMatrix*vec4(0.,0.,0.,1.)).xyz;
+   // Suppress the narrow edge-on card instead of drawing a dark vertical seam.
+   vec3 across=normalize((modelViewMatrix*instanceMatrix)[0].xyz);
+   float edgeOn=smoothstep(.79,.935,abs(dot(across,normalize(treeCenter))));
+   mvPosition.xyz=mix(mvPosition.xyz,treeCenter,edgeOn);
+   gl_Position=projectionMatrix*mvPosition;
    if(abs(treeCenter.x)<4.5 && treeCenter.z > -17. && treeCenter.z<2.)
     gl_Position=vec4(2.,2.,2.,1.);`,
-    );
+      );
   };
-  instances(plane, treeMaterial, list, true);
+  const nearTrees = [],
+    distantTrees = [];
+  for (const item of list) {
+    const p = item[0].elements;
+    (hypot(p[12], p[14]) < 144 ? nearTrees : distantTrees).push(item);
+  }
+  instances(plane, treeMaterial, nearTrees, true);
+  instances(plane, treeMaterial, distantTrees, false);
 });
-const blades = [],
-  bladeColors = [];
-for (let j = 0; j < 10; j++) {
-  const x = rand(-0.6, 0.6),
-    z = rand(-0.6, 0.6),
-    h = rand(0.16, 0.53);
-  blades.push(x - 0.026, 0, z, x + 0.026, 0, z, x + rand(-0.26, 0.26), h, z + rand(-0.15, 0.15));
-  bladeColors.push(0.42, 0.36, 0.18, 0.42, 0.36, 0.18, 1, 0.95, 0.61);
-}
-const patch = new T.BufferGeometry();
-patch.setAttribute('position', new T.Float32BufferAttribute(blades, 3));
-patch.setAttribute('color', new T.Float32BufferAttribute(bladeColors, 3));
+// Spatial batches allow frustum culling. Shrink distant grass into the ground.
 const tufts = [];
-for (let i = 0; i < 12500; i++) {
-  let x = rand(-102, 102),
-    z = rand(-102, 102);
-  if (trail(x, z) < rand(3.9, 5.9)) continue;
+for (let i = 0; i < 8500; i++) {
+  const z = rand(-99, 99);
+  const x = i < 3200 ? mainRoad(z) + (i % 2 ? 1 : -1) * rand(3.8, 13) : rand(-101, 101);
+  const d = trail(x, z);
+  if (d < rand(3.55, 5.15)) continue;
+  const shade = rand(0.46, 0.89) * (0.86 + 0.17 * cos(x * 0.63 + z * 0.44));
+  const h = rand(0.44, 0.91) * (0.84 + 0.25 * sin(x + z * 0.3));
   place(
     tufts,
     x,
-    ground(x, z) - 0.06,
+    ground(x, z) - 0.055,
     z,
-    rand(0.6, 1.4),
-    rand(0.4, 1.5),
-    rand(0, 6),
-    new T.Color(rand(0.35, 0.69), rand(0.32, 0.57), 0.24),
+    h * 2,
+    h,
+    rand(0, pi),
+    new T.Color(shade * 0.8, shade, shade * 0.86),
   );
 }
-instances(patch, new T.MeshBasicMaterial({ vertexColors: true, side: T.DoubleSide }), tufts, false);
+const meadow = new T.MeshLambertMaterial({
+  map: texture('meadow.png'),
+  alphaTest: 0.42,
+  side: T.DoubleSide,
+});
+meadow.onBeforeCompile = (s) => {
+  s.vertexShader = s.vertexShader
+    .replace('#include <beginnormal_vertex>', 'vec3 objectNormal=vec3(0.,1.,0.);')
+    .replace(
+      '#include <project_vertex>',
+      `
+    #include <project_vertex>
+    vec3 base=(modelViewMatrix*instanceMatrix)[3].xyz;
+    float shrink=smoothstep(36.,66.,-base.z);
+    mvPosition.xyz=mix(mvPosition.xyz,base,shrink);
+    gl_Position=projectionMatrix*mvPosition;
+  `,
+    );
+  s.fragmentShader = s.fragmentShader.replace(
+    '#include <normal_fragment_begin>',
+    `
+    #include <normal_fragment_begin>
+    normal*=faceDirection;
+  `,
+  );
+};
+instances(plane, meadow, tufts, false);
 // Chamfered plates built from horizontal contours.
 function plate(g, color, rows, z) {
   const path = rows.map(([y, w, d, c]) => [
@@ -456,6 +599,202 @@ obstacles.forEach(({ x, z, r }, i) => {
   contact.setMatrixAt(i, dummy.matrix);
 });
 scene.add(contact);
+// Tank surfaces use local coordinates so scratches and dried mud stay attached
+// as each part rotates. The same shader preserves the damage tint on each zone.
+function vehicleFinish(mesh, id) {
+  const m = mesh.material;
+  const belt = mesh.parent.userData.phase;
+  m.customProgramCacheKey = () => (belt ? 'worn-belt' : 'worn-vehicle');
+  m.specular.setHex(0x484942);
+  m.shininess = 24;
+  m.onBeforeCompile = (shader) => {
+    shader.uniforms.dustMap = { value: soil };
+    shader.uniforms.baseHeight = { value: id === 'turret' ? 1.72 : id === 'gun' ? 2.2 : 0 };
+    const vary = 'varying vec4 vBorder; varying vec3 vSurface;\n';
+    shader.vertexShader =
+      vary +
+      'attribute vec4 border;\n' +
+      shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `
+      #include <begin_vertex>
+      vBorder=border;
+      vSurface=vec3(uv,position.y);
+    `,
+      );
+    if (belt) {
+      shader.uniforms.phase = belt;
+      shader.vertexShader =
+        'uniform float phase;\n' +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `
+        #include <begin_vertex>
+        float endSign=sign(position.z);
+        float t=-phase;
+        vec2 axle=vec2(.74,endSign*2.7);
+        transformed.yz=axle+mat2(cos(t),sin(t),-sin(t),cos(t))*(position.yz-axle);
+      `,
+        );
+    }
+    shader.fragmentShader =
+      vary +
+      'uniform sampler2D dustMap; uniform float baseHeight;\n' +
+      shader.fragmentShader
+        .replace(
+          '#include <color_fragment>',
+          `
+        #include <color_fragment>
+        float height=vSurface.z+baseHeight;
+        vec3 grit=texture2D(dustMap,vSurface.xy*.58).rgb;
+        float streak=texture2D(dustMap,vSurface.xy*vec2(.85,.14)).g;
+        float mud=1.-smoothstep(.03,1.48,height+.28-streak*1.35);
+        vec2 borders=min(vBorder.xz,vBorder.yw);
+        float chip=1.-smoothstep(.001,.019,min(borders.x,borders.y));
+        float wear=chip*clamp(grit.r*2.-.21,0.,1.);
+        vec3 finish=diffuseColor.rgb*(.69+grit.g*.85+streak*.45);
+        #ifdef USE_MAP
+         finish=mix(finish,vec3(.105,.124,.079)*diffuse,.24);
+        #endif
+        float lamp=step(.90,vColor.r)*step(.68,vColor.g)*(1.-step(.72,vColor.b));
+        float tail=step(.68,vColor.r)*(1.-step(.04,vColor.g));
+        diffuseColor.rgb=mix(finish,vec3(.32,.29,.23)*diffuse,wear*.52);
+        diffuseColor.rgb=mix(diffuseColor.rgb,grit*vec3(.51,.43,.37)*diffuse,mud*.43);
+      `,
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `
+        float rim=pow(1.-max(0.,dot(normal,normalize(vViewPosition))),3.);
+        float occlusion=smoothstep(.02,.94,height);
+        outgoingLight*=.56+.44*occlusion;
+        outgoingLight+=vec3(.64,.81,1.)*(.038*rim+.007)*occlusion;
+        outgoingLight+=vec3(.95,.86,.67)*wear*.046+vec3(.72,.022,.002)*tail+vec3(.68,.57,.33)*lamp;
+        #include <opaque_fragment>
+      `,
+        );
+  };
+}
+// Decorative details are rendered separately so they do not change the six hit zones.
+function vehicleTrim(body, turret, enemy) {
+  const frame = group(body),
+    top = group(turret);
+  const steel = 0x837e6e,
+    black = 0x252825,
+    khaki = enemy ? 0x795742 : 0x666a4c;
+  function rail(parent, color, points, r = 0.025) {
+    const path = new T.CatmullRomCurve3(points.map((p) => new V(...p)));
+    part(parent, new T.TubeGeometry(path, points.length * 3, r, 6), color, 0, 0, 0);
+  }
+  for (const s of [-1, 1]) {
+    // Recessed lamps, guards, brackets and the seams between the side skirts.
+    box(frame, black, 1.5 * s, 1.54, -3.32, 0.55, 0.26, 0.23);
+    cyl(frame, steel, 1.5 * s, 1.54, -3.46, 0.135, 0.08, 'z');
+    cyl(frame, 0xffefb8, 1.5 * s, 1.54, -3.51, 0.096, 0.035, 'z');
+    for (let k of [-1, 1]) {
+      box(frame, black, 1.56 * s, 1.48 + k * 0.081, 3.5, 0.43, 0.034, 0.05);
+      box(frame, khaki, 1.56 * s + k * 0.23, 1.48, 3.5, 0.04, 0.19, 0.06);
+      box(frame, steel, 1.59 * s + k * 0.24, 1.68, 2.98, 0.1, 0.14, 0.074);
+    }
+    for (let i = -4; i <= 4; i++) {
+      const z = i * 0.69;
+      box(frame, steel, s * 2.04, 1.45, z, 0.04, 0.05, 0.28);
+      if (!enemy)
+        for (const k of [-1, 1])
+          cyl(frame, steel, s * 2.033, 1.06, z + k * 0.22, 0.036, 0.025, 'x', metal, 6);
+    }
+    for (let i = -3; i <= 3; i++) {
+      const y = abs(i) === 3 ? 0.82 : 0.62;
+      cyl(frame, khaki, s * 2.074, y, i * 0.9, 0.134, 0.08, 'x', metal, 10);
+      if (!enemy)
+        for (let j = 0; j < 7; j++) {
+          const a = (2 * pi * j) / 7;
+          cyl(
+            frame,
+            steel,
+            s * 2.065,
+            y + 0.264 * sin(a),
+            i * 0.9 + 0.264 * cos(a),
+            0.032,
+            0.028,
+            'x',
+            metal,
+            6,
+          );
+        }
+    }
+    for (let end of [-1, 1]) {
+      const z = end * 3.38;
+      box(frame, black, s * 0.73, 1.09, z, 0.24, 0.23, 0.15);
+      part(frame, new T.TorusGeometry(0.108, 0.037, 6, 14), steel, s * 0.73, 1.01, z + end * 0.116);
+    }
+    // Engine deck slats and protective bars.
+    for (const k of [0.1, 0.55, 1.0]) box(frame, khaki, k * s, 1.72, 2.16, 0.037, 0.048, 1.31);
+    for (let j = 0; j < 8; j++) box(frame, black, s * 0.64, 1.565, -3.08 + j * 0.115, 0.69, 0.043, 0.052);
+    rail(
+      top,
+      steel,
+      [
+        [s * 0.95, 0.39, 2.06],
+        [s * 0.94, 0.39, 2.16],
+        [s * 0.28, 0.39, 2.16],
+        [s * 0.27, 0.39, 2.06],
+      ],
+      0.018,
+    );
+    rail(top, khaki, [
+      [s * 1.29, 0.92, 0.72],
+      [s * 1.6, 1.04, 0.66],
+      [s * 1.6, 1.04, -0.77],
+      [s * 1.29, 0.92, -0.85],
+    ]);
+    cyl(top, black, s * 1.02, 1.17, 1, 0.061, 0.32);
+    for (let i = 0; i < 5; i++) {
+      box(top, black, s * 0.62, 1.04 + i * 0.046, -0.62, 0.45, 0.019, 0.24);
+    }
+    for (const x of [0.22, 0.99]) {
+      box(top, black, x * s, 0.83, 2.06, 0.104, 0.106, 0.072);
+      box(top, steel, x * s, 0.8, 2.105, 0.07, 0.035, 0.025);
+    }
+    // Rolled canvas, held by fabric straps.
+    cyl(top, 0x736444, s * 0.63, 1.042, 1.69, 0.166, 1.16, 'x', metal, 14);
+    for (const k of [0.25, 0.99]) {
+      cyl(top, black, s * k, 1.042, 1.69, 0.179, 0.083, 'x');
+      box(top, steel, s * k, 1.165, 1.814, 0.086, 0.059, 0.057);
+    }
+    for (let k = 0; k < 5; k++) box(top, steel, s * 1.704, 0.59, -0.86 + k * 0.43, 0.028, 0.061, 0.063);
+  }
+  rail(
+    frame,
+    0x403e34,
+    [
+      [-0.74, 1, 3.53],
+      [-0.33, 0.68, 3.57],
+      [0.22, 0.63, 3.58],
+      [0.75, 1.03, 3.53],
+    ],
+    0.042,
+  );
+  rail(
+    frame,
+    steel,
+    [
+      [-0.73, 1.06, -3.49],
+      [-0.24, 0.81, -3.4],
+      [0.73, 1.04, -3.49],
+    ],
+    0.034,
+  );
+  box(frame, khaki, 0, 1.42, -3.26, 1.15, 0.26, 0.12);
+  for (let i = -3; i <= 3; i++) box(frame, black, i * 0.137, 1.42, -3.34, 0.078, 0.21, 0.07);
+  for (const g of [frame, top]) {
+    bake(g, true);
+    for (const m of g.children) {
+      m.material = m.material.clone();
+      vehicleFinish(m, g === top ? 'turret' : 'hull');
+    }
+  }
+}
 function tank(enemy) {
   const body = group(scene),
     hull = group(body),
@@ -478,6 +817,12 @@ function tank(enemy) {
   shadow.rotation.x = -pi / 2;
   shadow.position.y = 0.14;
   body.add(shadow);
+  for (const side of [-1, 1]) {
+    const contact = shadow.clone();
+    contact.scale.set(0.29, 0.92, 1);
+    contact.position.set(side * 1.56, 0.092, 0);
+    body.add(contact);
+  }
   plate(
     hull,
     base,
@@ -496,6 +841,7 @@ function tank(enemy) {
     const track = s < 0 ? left : right;
     const belt = group(track);
     track.belt = belt;
+    belt.userData.phase = { value: 0 };
     box(track, rubber, x, 0.73, 0, 0.76, 1.32, 5.72);
     for (let i = -3; i <= 3; i++) {
       const y = abs(i) === 3 ? 0.82 : 0.62;
@@ -508,7 +854,7 @@ function tank(enemy) {
       for (let side of [-1, 1]) {
         box(
           belt,
-          0x3b3b36,
+          0x35332e,
           x,
           0.74 + 0.67 * sin(a),
           side * (2.7 + 0.67 * cos(a)),
@@ -516,20 +862,34 @@ function tank(enemy) {
           0.101,
           0.125,
         ).rotation.x = -side * a;
-        if (i % 2 === 0)
-          box(
-            belt,
-            0x171914,
-            x,
-            0.74 + 0.733 * sin(a),
-            side * (2.7 + 0.733 * cos(a)),
-            0.58,
-            0.049,
-            0.045,
-          ).rotation.x = -side * a;
+        if (i % 2 === 0) {
+          for (const k of [-1, 1]) {
+            box(
+              belt,
+              0x252521,
+              x + k * 0.17,
+              0.74 + 0.732 * sin(a),
+              side * (2.7 + 0.732 * cos(a)),
+              0.29,
+              0.058,
+              0.051,
+            ).rotation.x = -side * a;
+            if (!enemy)
+              box(
+                belt,
+                0x828070,
+                x + k * 0.36,
+                0.74 + 0.736 * sin(a),
+                side * (2.7 + 0.736 * cos(a)),
+                0.083,
+                0.128,
+                0.049,
+              ).rotation.x = -side * a;
+          }
+        }
       }
     }
-    bake(belt);
+    bake(belt, true);
     for (let i = -4; i <= 4; i++) {
       box(track, base, s * 1.96, 1.21, i * 0.69, 0.13, 0.65, 0.67, paint);
       box(track, dark, s * 2.03, 1.4, i * 0.69, 0.04, 0.09, 0.29);
@@ -540,7 +900,7 @@ function tank(enemy) {
     for (let z of [1.43, 2.65]) box(track, edge, x, 1.76, z, 0.78, 0.05, 0.075);
     box(track, dark, x, 1.48, 3.41, 0.57, 0.25, 0.11);
     box(track, 0xea3418, x, 1.48, 3.48, 0.32, 0.105, 0.04);
-    bake(track);
+    bake(track, true);
     cyl(engine, dark, s * 0.94, 0.98, 3.21, 0.21, 0.42, 'z');
     cyl(engine, 0x10100e, s * 0.94, 0.98, 3.43, 0.15, 0.02, 'z');
     box(engine, 0x232620, s * 0.55, 1.651, 2.16, 1.03, 0.032, 1.34);
@@ -559,8 +919,8 @@ function tank(enemy) {
     for (let k of [0.23, 0.93]) box(turret, edge, x * k, 0.89, 1.25, 0.042, 0.19, 0.05);
   }
   cyl(hull, dark, 0, 1.67, -0.32, 1.35, 0.21);
-  bake(engine);
-  bake(hull);
+  bake(engine, true);
+  bake(hull, true);
   plate(
     turret,
     base,
@@ -599,8 +959,8 @@ function tank(enemy) {
   ]) {
     cyl(gun, c, 0, 0, z, r, d, 'z', c === base ? paint : metal);
   }
-  bake(gun);
-  bake(turret);
+  bake(gun, true);
+  bake(turret, true);
   const c = document.createElement('canvas');
   c.width = 128;
   c.height = 64;
@@ -623,6 +983,7 @@ function tank(enemy) {
     for (const mesh of meshes) {
       mesh.userData.module = id;
       mesh.material = mesh.material.clone();
+      vehicleFinish(mesh, id);
       surfaces.push(mesh);
     }
     if (node.belt) {
@@ -646,6 +1007,7 @@ function tank(enemy) {
       node.broken = broken;
     }
   }
+  vehicleTrim(body, turret, enemy);
   return { body, turret, gun, enemy, modules, surfaces };
 }
 
@@ -667,4 +1029,100 @@ function showDamage(u, id, stage) {
     // Visual deformation stays separate from the aiming pivot.
     for (const m of node.children) m.rotation.x = stage === 3 ? -0.28 : 0;
   }
+}
+
+// A fixed ring of instances keeps the memory and draw cost of track marks bounded.
+function treadStamp() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 192;
+  const ctx = canvas.getContext('2d');
+  const fade = ctx.createLinearGradient(0, 0, 128, 0);
+  for (const [u, a] of [
+    [0, 0],
+    [0.1, 0.65],
+    [0.5, 1],
+    [0.9, 0.65],
+    [1, 0],
+  ])
+    fade.addColorStop(u, 'rgba(255,255,255,' + a + ')');
+  ctx.fillStyle = fade;
+  ctx.globalAlpha = 0.23;
+  ctx.fillRect(0, 0, 128, 192);
+  for (let j = 0; j < 8; j++) {
+    ctx.globalAlpha = 0.6;
+    ctx.fillRect(6, j * 24, 116, 9);
+    ctx.globalAlpha = 0.32;
+    for (const x of [8, 46, 84]) ctx.fillRect(x, j * 24 + 9, 32, 11);
+  }
+  return new T.CanvasTexture(canvas);
+}
+const prints = new T.InstancedMesh(
+  new T.PlaneGeometry(1.04, 1.24).rotateX(-pi / 2),
+  new T.MeshBasicMaterial({
+    color: 0x281c12,
+    map: treadStamp(),
+    transparent: true,
+    opacity: 0.63,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  }),
+  256,
+);
+prints.instanceMatrix.setUsage(T.DynamicDrawUsage);
+prints.frustumCulled = false;
+scene.add(prints);
+let stampIndex = 0;
+function clearPrints() {
+  stampIndex = 0;
+  prints.count = 0;
+}
+function updateTreads(u) {
+  const dx = u.x - u.previousX,
+    dz = u.z - u.previousZ;
+  const distance = dx * sin(u.angle) - dz * cos(u.angle);
+  const turn = u.angle - u.previousAngle;
+  for (const s of [-1, 1]) {
+    const track = u.modules[s === -1 ? 'left' : 'right'];
+    const travel = distance - s * 1.57 * turn;
+    const phase = track.belt.userData.phase;
+    // Pad pairs repeat every two links, including when reversing.
+    phase.value = (phase.value + travel / 0.69) % (pi / 15);
+    if (u.enemy || track.broken.visible) continue;
+    const x = u.x + s * 1.57 * cos(u.angle),
+      z = u.z + s * 1.57 * sin(u.angle);
+    const last = track.lastPrint;
+    if (!last) {
+      track.lastPrint = { x, z };
+      continue;
+    }
+    const gap = hypot(x - last.x, z - last.z);
+    if (gap < 1.14) continue;
+    const count = Math.ceil(gap / 1.23);
+    for (let i = 0; i < count; i++) {
+      const t = (i + 0.5) / count;
+      const px = last.x + (x - last.x) * t,
+        pz = last.z + (z - last.z) * t;
+      dummy.position.set(px, ground(px, pz) + 0.036, pz);
+      dummy.rotation.set(
+        -Math.atan(ground(px, pz + 0.5) - ground(px, pz - 0.5)),
+        0,
+        Math.atan(ground(px + 0.5, pz) - ground(px - 0.5, pz)),
+      );
+      dummy.rotateY(atan2(x - last.x, z - last.z));
+      dummy.scale.set(1, 1, gap / count / 1.23);
+      dummy.updateMatrix();
+      prints.setMatrixAt(stampIndex, dummy.matrix);
+      stampIndex = (stampIndex + 1) % prints.instanceMatrix.count;
+      prints.count = min(prints.count + 1, prints.instanceMatrix.count);
+    }
+    prints.instanceMatrix.needsUpdate = true;
+    last.x = x;
+    last.z = z;
+  }
+  u.previousX = u.x;
+  u.previousZ = u.z;
+  u.previousAngle = u.angle;
 }
