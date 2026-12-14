@@ -34,14 +34,14 @@ function terrainHeight(x, z) {
   );
 }
 function ground(x, z) {
-  return abs(z) <= 28 && abs(x - crossing(x)) < 7.5 ? 1.5 : terrainHeight(x, z);
+  return abs(z) <= 28 && abs(x - crossing(x)) < 7.5 ? 1.52 : terrainHeight(x, z);
 }
 function outOfBounds(x, z) {
   return max(abs(x), abs(z)) > extent;
 }
 function inRiver(x, z) {
-  if (abs(z) < 28 && abs(x - crossing(x)) <= 4.65) return false;
-  return abs(z - river(x)) < 23 || (abs(z) < 28 && abs(x - crossing(x)) < 8.8);
+  if (abs(z) < 28 && abs(x - crossing(x)) <= 6.97) return false;
+  return abs(z - river(x)) < 23;
 }
 function forestDensity(x, z) {
   return clamp(
@@ -115,6 +115,262 @@ for (let i = 0; i < 870; i++) {
 function nearby(x, z) {
   return objectsByTile.get(tileKey(tileIndex(x), tileIndex(z))) || [];
 }
+// The trees are generated once per tile. The same records feed instancing and physics.
+const woodland = new Map();
+function treesIn(ix, iz) {
+  const key = tileKey(ix, iz);
+  if (woodland.has(key)) return woodland.get(key);
+  const roll = sequence(ix, iz),
+    trees = [];
+  function plant(x, z, height, angle, variant, light) {
+    for (let i = -1; i <= 1; i++)
+      for (let j = -1; j <= 1; j++) {
+        const group = objectsByTile.get(tileKey(tileIndex(x) + i, tileIndex(z) + j));
+        if (group?.some((o) => hypot(x - o.x, z - o.z) < o.r + 2)) return;
+      }
+    if (trees.some((t) => hypot(t.x - x, t.z - z) < 2.3)) return;
+    const y = terrainHeight(x, z) - 0.38;
+    trees.push({
+      kind: 'tree',
+      x,
+      z,
+      y,
+      height,
+      h: y + height * 0.8,
+      angle,
+      variant,
+      light,
+      r: height * 0.019,
+    });
+  }
+  if (iz === 0)
+    for (const center of bridgeXs)
+      if (tileIndex(center) === ix)
+        for (const side of [-1, 1])
+          for (const end of [-1, 1])
+            for (let k = 0; k < 4; k++) {
+              const x = center + side * (15 + k * 3.6),
+                z = end * (33 + 5 * sin(k * 2.1 + side) + k * 1.9);
+              if (hypot(x - 22, z - 35) < 4.6 || hypot(x + 14, z + 44) < 4.6) continue;
+              plant(x, z, 11 + 4 * cos(k * 3.7 + side), k * 1.57 + end, k % 3, 0.92);
+            }
+  for (let i = 0; i < 155; i++) {
+    const x = ix * tileSize + roll(-50, 50),
+      z = iz * tileSize + roll(-50, 50);
+    if (abs(z - river(x)) < 27 || abs(roadDistance(x, z)) < 9 || roll() > forestDensity(x, z) ** 1.5)
+      continue;
+    if (
+      (abs(x - crossing(x)) < 14 && abs(z) < 78) ||
+      hypot(x - 22, z - 35) < 4.6 ||
+      hypot(x + 14, z + 44) < 4.6
+    )
+      continue;
+    plant(x, z, roll(7, 18), roll(0, 2 * pi), Math.floor(roll(0, 3)), roll(0.67, 1.08));
+  }
+  woodland.set(key, trees);
+  return trees;
+}
+
+// Solid, tapered bark and overlapping whorls of boughs. Smaller sprays retract
+// into their parent branches before the outer tile drops the detail instance.
+function conifer(variant) {
+  const roots = sequence(35, variant),
+    roll = sequence(72, variant),
+    bark = new T.Color(0x654634),
+    leaf = new T.Color([0x627f47, 0x47745a, 0x60794b][variant]);
+  const core = { p: [], c: [] },
+    sprays = { p: [], c: [], root: [] },
+    needles = { p: [], c: [], root: [] };
+  const radial = (a, y, r) => [r * cos(a), y, r * sin(a)];
+  function face(mesh, a, b, c, tint, light, root) {
+    mesh.p.push(...a, ...b, ...c);
+    for (const shade of [1, 0.66, 0.84]) {
+      const f = shade * light;
+      mesh.c.push(tint.r * f, tint.g * f, tint.b * f);
+      if (root) mesh.root.push(...root);
+    }
+  }
+  for (let j = 0; j < 9; j++) {
+    const a = (j * 2 * pi) / 9,
+      b = ((j + 1) * 2 * pi) / 9;
+    const base = radial(a, 0, 0.024),
+      high = radial(a, 0.84, 0.004),
+      next = radial(b, 0.84, 0.004),
+      f = roll(0.6, 1.2);
+    face(core, high, base, next, bark, f);
+    face(core, next, base, radial(b, 0, 0.024), bark, f);
+    const buttress = radial(a, 0, roots(0.046, 0.076)),
+      collar = radial(a, roots(0.085, 0.166), 0.019);
+    face(core, collar, base, buttress, bark, f * 0.72);
+    face(core, collar, buttress, radial(b, 0, 0.024), bark, f * 0.57);
+  }
+  const twigs = sequence(42, variant),
+    fine = sequence(132, variant);
+  const tiers = 9 + variant,
+    start = 0.17 + 0.045 * variant;
+  for (let i = 0; i < tiers; i++) {
+    const t = i / tiers,
+      y = start + t * (1 - start),
+      r = (0.218 - variant * 0.017) * (1 - t) ** 0.62,
+      n = 11 - Math.floor(t * 5),
+      phase = i * 2.4;
+    for (let j = 0; j < n; j++) {
+      const a = phase + ((j + roll(-0.18, 0.18)) * 2 * pi) / n,
+        length = r * roll(0.68, 1.08),
+        width = roll(2.6, 4.1) / n,
+        low = y + roll(-0.034, 0.04),
+        light = roll(0.56, 1.24) * (0.68 + 0.6 * t);
+      const peak = radial(a, min(1, y + roll(0.1, 0.163)), 0.003),
+        tip = radial(a, low, length),
+        left = radial(a - width, y + 0.035, length * 0.56),
+        right = radial(a + width, y + 0.035, length * 0.56);
+      face(core, peak, tip, left, leaf, light);
+      face(core, peak, right, tip, leaf, light * 0.85);
+      face(core, left, tip, right, leaf, light * 0.42);
+      const root = radial(a, (peak[1] + low) * 0.5, length * 0.51);
+      // Uneven branch ends break up the contour near the camera.
+      for (let k = 0; k < 4; k++) {
+        const s = k % 2 ? 1 : -1,
+          f = k < 2 ? 0.7 : 0.85;
+        const base = radial(a, low + 0.046, length * (f - 0.22));
+        const tip = radial(
+          a + s * width * twigs(0.24, 0.84),
+          low + twigs(-0.053, 0.037),
+          length * (f + twigs(0.14, 0.45)),
+        );
+        face(
+          sprays,
+          base,
+          tip,
+          radial(a + s * width * 0.16, low - 0.004, length * f),
+          leaf,
+          light * twigs(0.65, 1.45),
+          root,
+        );
+      }
+      for (const side of [-1, 1])
+        for (let k = 0; k < 3; k++) {
+          const offset = side * width * (1.15 - k * 0.24),
+            scale = 0.61 + k * 0.19,
+            rise = (1 - k * 0.5) * 0.052;
+          const fork = radial(a + offset * 0.22, low + rise + 0.054, length * (scale - 0.38)),
+            end = radial(
+              a + offset,
+              low + rise - roll(-0.018, 0.042),
+              length * (scale + roll(0.04, 0.29)),
+            ),
+            mid = radial(a + offset * 0.58, low + rise + 0.017, length * scale);
+          face(sprays, fork, end, mid, leaf, light * roll(0.81, 1.35), root);
+          // Short splayed shoots follow the fork. Their roots collapse into the
+          // parent twig, keeping the branch silhouette continuous as it recedes.
+          for (let n = 0; n < 5; n++) {
+            const side = n % 2 ? 1 : -1,
+              f = 0.32 + 0.135 * n,
+              span = fine(0.009, 0.026) * (1 - 0.52 * t);
+            const stem = fork.map((v, i) => v + (end[i] - v) * f);
+            const start = stem.map((v, i) => v - 0.26 * (end[i] - fork[i]));
+            const theta = a + offset + side * fine(0.48, 1.31);
+            const bud = [
+              stem[0] + cos(theta) * span,
+              stem[1] + fine(-0.031, 0.014),
+              stem[2] + sin(theta) * span,
+            ];
+            face(needles, bud, start, stem, leaf, light * fine(0.76, 1.68), stem);
+          }
+          face(
+            sprays,
+            fork,
+            mid,
+            radial(a + offset * 0.42, low + rise - 0.04, length * (scale + 0.17)),
+            leaf,
+            light * 0.81,
+            root,
+          );
+        }
+    }
+  }
+  return [core, sprays, needles].map(({ p, c, root }) => {
+    const geo = new T.BufferGeometry();
+    geo.setAttribute('position', new T.Float32BufferAttribute(p, 3));
+    geo.setAttribute('color', new T.Float32BufferAttribute(c, 3));
+    if (root) geo.setAttribute('root', new T.Float32BufferAttribute(root, 3));
+    geo.computeVertexNormals();
+    return geo;
+  });
+}
+const pines = [0, 1, 2].map(conifer);
+function pineMaterial(detail) {
+  const mat = new T.MeshLambertMaterial({ side: T.DoubleSide, vertexColors: true });
+  mat.customProgramCacheKey = () => 'pine' + detail;
+  mat.onBeforeCompile = (s) => {
+    s.uniforms.grain = { value: grit };
+    s.vertexShader =
+      'varying vec3 localPt;\n' +
+      (detail ? 'attribute vec3 root;\n' : '') +
+      s.vertexShader.replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nlocalPt=position;\n' +
+          (detail
+            ? detail === 2
+              ? 'transformed=mix(position,root,smoothstep(16.,38.,length((modelViewMatrix*instanceMatrix)[3].xyz)));'
+              : 'transformed=mix(position,root,smoothstep(38.,80.,length((modelViewMatrix*instanceMatrix)[3].xyz)));'
+            : ''),
+      );
+    s.fragmentShader =
+      'uniform sampler2D grain; varying vec3 localPt;\n' +
+      s.fragmentShader.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+      vec2 p=vec2(localPt.x+localPt.z*.7,localPt.y-localPt.z*.43);
+      vec2 grainUV=vec2(localPt.x-localPt.z*.71,localPt.y);
+      float bark=step(vColor.g,vColor.r);
+      vec2 uvP=mix(p*vec2(4.,9.),grainUV*vec2(17.,1.2),bark);
+      float noise=texture2D(grain,uvP).r;
+      float fine=texture2D(grain,uvP*3.4).g;
+      float clump=texture2D(grain,p*.87).g;
+      float light=clamp(.96+1.75*(noise-.5)+1.55*(fine-.5)+1.4*(clump-.5),.24,2.);
+      diffuseColor.rgb*=light;
+      diffuseColor.rgb+=vec3(.035,.052,.021)*max(.0,light-1.)*(1.-bark);`,
+      );
+  };
+  return mat;
+}
+const pineMaterials = [0, 1, 2].map(pineMaterial);
+function renderForest(g, ix, iz, level, shades) {
+  const lists = pines.map(() => []);
+  for (const t of treesIn(ix, iz)) {
+    const { x, y, z, height, light } = t;
+    dummy.position.set(x, y, z);
+    dummy.rotation.set(0, t.angle, 0);
+    dummy.scale.setScalar(height);
+    dummy.updateMatrix();
+    lists[t.variant].push([dummy.matrix.clone(), new T.Color(light, light, light)]);
+    if (!level) {
+      dummy.position.y += 0.46;
+      dummy.rotation.set(
+        -Math.atan(ground(x, z + 0.5) - ground(x, z - 0.5)),
+        0,
+        Math.atan(ground(x + 0.5, z) - ground(x - 0.5, z)),
+      );
+      dummy.scale.set(height * 0.56, 1, height * 0.56);
+      dummy.updateMatrix();
+      shades.push([dummy.matrix.clone()]);
+    }
+  }
+  lists.forEach((list, i) => {
+    batch(g, pines[i][0], pineMaterials[0], list, !level);
+    if (!level && list.length)
+      for (const detail of [1, 2]) {
+        const mesh = batch(g, pines[i][detail], pineMaterials[detail], list, false);
+        mesh.computeBoundingSphere();
+        mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
+        mesh.instanceColor.setUsage(T.DynamicDrawUsage);
+        g.userData.sprays ??= [];
+        g.userData.sprays.push({ mesh, list, radius: detail === 1 ? 85 : 43 });
+      }
+  });
+}
+
 const houseTypes = {};
 for (const [name, color] of [
   ['red', 0xb86445],
@@ -122,12 +378,28 @@ for (const [name, color] of [
 ]) {
   houseTypes[name] = [chalet(true, color), chalet(false, color)];
 }
+const weathered = metal.clone();
+weathered.onBeforeCompile = (shader) => {
+  shader.uniforms.wearTex = { value: grit };
+  shader.fragmentShader =
+    'uniform sampler2D wearTex;\n' +
+    shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `
+    #include <color_fragment>
+    float tarnish=texture2D(wearTex,vUv*vec2(.27,.09)).r;
+    float grain=texture2D(wearTex,vUv*.93).r;
+    diffuseColor.rgb*=.53+.6*tarnish+.34*grain;
+    diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.155,.073,.031),.43*smoothstep(.61,.9,tarnish));`,
+    );
+};
+weathered.defines = { USE_UV: '' };
 function bridgeModel() {
   const g = new T.Group(),
     concrete = 0x887f71,
     steel = 0x424e52;
   box(g, concrete, 0, 1.05, 0, 14, 0.8, 56);
-  box(g, 0x635d53, 0, 1.45, 0, 12.4, 0.1, 56);
+  box(g, 0x635d53, 0, 1.46, 0, 12.4, 0.12, 56, weathered);
   for (const side of [-1, 1]) {
     box(g, concrete, side * 6.52, 1.73, 0, 0.9, 0.47, 56);
     for (const height of [2.25, 2.78]) box(g, steel, side * 6.52, height, 0, 0.17, 0.17, 56);
@@ -139,11 +411,30 @@ function bridgeModel() {
       box(g, 0xd8cdb6, side * 6.52, 2.22, z, 1.05, 1.6, 1.3);
       for (let j = -1; j <= 1; j++) box(g, 0x342f27, side * 6.52, 2.21 + j * 0.36, z, 1.08, 0.18, 1.33);
     }
+    for (const z of [-14, 0, 14]) {
+      box(g, concrete, side * 4.8, 0.27, z, 2.65, 0.66, 3.21, weathered);
+      box(g, steel, side * 5.65, 0.02, z, 1.12, 0.32, 1.12, weathered);
+    }
+    for (const y of [0.04, 0.61]) box(g, steel, side * 6.5, y, 0, 0.66, 0.12, 55.9, weathered);
+    box(g, steel, side * 6.5, 0.34, 0, 0.2, 0.6, 55.84, weathered);
+    for (let z = -24; z <= 24; z += 4) {
+      box(g, steel, side * 6.5, 0.36, z, 0.67, 0.74, 0.12, weathered);
+      box(g, 0x47453d, side * 6.0, 1.543, z, 0.24, 0.038, 0.64);
+      for (let j = -2; j <= 2; j++) box(g, 0x1d2525, side * 6.0, 1.566, z + j * 0.11, 0.19, 0.012, 0.048);
+    }
     // Riveted side spans and striped end posts make each crossing legible at range.
     for (let z = -20; z <= 20; z += 4) {
-      box(g, steel, side * 6.48, 3.45, z, 0.29, 3.8, 0.32);
+      box(g, steel, side * 6.48, 3.45, z, 0.29, 3.8, 0.32, weathered);
+      for (const y of [2.06, 5.04]) {
+        box(g, 0x59605b, side * 6.27, y, z, 0.115, 0.55, 0.73, weathered);
+        for (const k of [-1, 1])
+          for (const j of [-1, 1])
+            cyl(g, 0x8a8777, side * 6.19, y + j * 0.16, z + k * 0.21, 0.056, 0.08, 'x', metal, 6);
+      }
+      for (const k of [-1, 1])
+        box(g, steel, side * 6.48, 3.49, z + k * 0.18, 0.41, 3.32, 0.065, weathered);
       if (z < 20) {
-        box(g, steel, side * 6.48, 3.6, z + 2, 0.22, 0.23, 5.1).rotation.x =
+        box(g, steel, side * 6.48, 3.6, z + 2, 0.22, 0.23, 5.1, weathered).rotation.x =
           (z % 8 === 0 ? 1 : -1) * 0.68;
       }
     }
@@ -156,9 +447,12 @@ function bridgeModel() {
           side * end * 0.42;
     }
     for (let z of [-14, 0, 14]) box(g, concrete, side * 4.8, -1.76, z, 1.6, 4.92, 2.4);
-    for (let z = -25; z < 28; z += 3.5) box(g, 0xd3c7a2, side * 5.45, 1.51, z, 0.11, 0.01, 2.6);
+    for (let z = -25; z < 28; z += 3.5) box(g, 0xd3c7a2, side * 5.45, 1.531, z, 0.11, 0.01, 2.6);
   }
-  for (let z = -24; z <= 24; z += 8) box(g, steel, 0, 1.51, z, 12.4, 0.01, 0.08);
+  for (let z = -24; z <= 24; z += 8) box(g, steel, 0, 1.531, z, 12.4, 0.01, 0.08);
+  for (const side of [-1, 1]) {
+    for (const x of [1.54, 1.99]) box(g, 0x494540, x * side, 1.523, 0, 0.35, 0.004, 55.8, weathered);
+  }
   bake(g);
   return g;
 }
@@ -166,14 +460,6 @@ const bridgeAsset = bridgeModel();
 // Shared roadside details use one baked mesh at each bridge approach.
 function approachModel() {
   const g = new T.Group();
-  for (const side of [-1, 1]) {
-    for (let i = 0; i <= 13; i++) {
-      const z = 28 + i * 3,
-        x = side * 8;
-      box(g, 0x59402b, x, 0.7, z, 0.2, 1.5, 0.21);
-      if (i < 13) for (const y of [0.51, 1.16]) box(g, 0x88654a, x, y, z + 1.5, 0.09, 0.17, 3.12);
-    }
-  }
   for (let i = 0; i < 3; i++) {
     const z = 31 + i * 18;
     cyl(g, 0x564536, 11, 4.2, z, 0.13, 9);
@@ -318,6 +604,7 @@ function batch(g, geometry, material, list, casts) {
   mesh.castShadow = casts;
   mesh.receiveShadow = true;
   g.add(mesh);
+  return mesh;
 }
 function loadTile(ix, iz, level) {
   const cx = ix * tileSize,
@@ -337,7 +624,7 @@ function loadTile(ix, iz, level) {
       if (tileIndex(x) === ix) {
         const bridge = bridgeAsset.clone();
         bridge.position.x = x;
-        g.add(bridge);
+        g.add(bridge, fences.get(x).mesh);
         for (const end of [-1, 1]) {
           const approach = approachAsset.clone();
           approach.position.set(x, 1.5, 0);
@@ -390,49 +677,9 @@ function loadTile(ix, iz, level) {
     }
   }
   batch(g, rocks[level ? 1 : 0], rockMat, stones, !level);
+  renderForest(g, ix, iz, level, shades);
   batch(g, shadePlane, shadeMat, shades, false);
-  const trees = [[], [], []],
-    grassClumps = [];
-  for (const x of bridgeXs)
-    if (tileIndex(x) === ix && iz === 0) {
-      for (let side of [-1, 1])
-        for (let end of [-1, 1]) {
-          for (let k = 0; k < 4; k++) {
-            const px = x + side * (15 + k * 3.6),
-              pz = end * (33 + 5 * sin(k * 2.1 + side) + k * 1.9),
-              h = 11 + 4 * cos(k * 3.7 + side);
-            if (nearby(px, pz).some((o) => hypot(px - o.x, pz - o.z) < o.r + 2)) continue;
-            for (let a of [0.44, 2.01])
-              place(
-                trees[k % 3],
-                px,
-                ground(px, pz) - 0.44,
-                pz,
-                h * 0.56,
-                h,
-                a,
-                new T.Color(0.84, 0.86, 0.74),
-              );
-          }
-        }
-    }
-  for (let i = 0; i < 155; i++) {
-    const x = cx + randLocal(-50, 50),
-      z = cz + randLocal(-50, 50);
-    const density = forestDensity(x, z);
-    if (abs(z - river(x)) < 27 || abs(roadDistance(x, z)) < 9 || randLocal() > density ** 1.5) continue;
-    if (nearby(x, z).some((o) => abs(o.x - x) < o.r + 2 && abs(o.z - z) < o.r + 2)) continue;
-    if (abs(x) < 15 && abs(z) < 80) continue;
-    const slot = Math.floor(randLocal(0, 3)),
-      angle = randLocal(0, pi);
-    const h = randLocal(6, 18),
-      c = new T.Color(0xffffff).multiplyScalar(randLocal(0.53, 0.98));
-    if (level === 2 && i % 2) continue;
-    const y = terrainHeight(x, z) - 0.4;
-    for (let j = 0; j < 2; j++)
-      place(trees[level === 2 ? 0 : slot], x, y, z, h * 0.55, h, angle + (j * pi) / 2, c);
-  }
-  trees.forEach((list, i) => batch(g, plane, firMaterials[i], list, !level));
+  const grassClumps = [];
   if (!level) {
     for (let i = 0; i < 1500; i++) {
       const x = cx + randLocal(-50, 50),
@@ -456,16 +703,39 @@ function loadTile(ix, iz, level) {
   scene.add(g);
   return {
     level,
+    sprays: g.userData.sprays,
     dispose() {
       scene.remove(g);
       land.geometry.dispose();
+      for (const mesh of [...g.children]) if (mesh.userData.persistent) g.remove(mesh);
       g.traverse((o) => {
-        if (o.isInstancedMesh) o.dispose();
+        if (o.isInstancedMesh && !o.userData.persistent) o.dispose();
       });
     },
   };
 }
 const tiles = new Map();
+let lastWoodX = Infinity,
+  lastWoodZ = Infinity;
+function updateForest(position) {
+  if (hypot(position.x - lastWoodX, position.z - lastWoodZ) < 4) return;
+  lastWoodX = position.x;
+  lastWoodZ = position.z;
+  for (const { sprays } of tiles.values())
+    if (sprays)
+      for (const { mesh, list, radius } of sprays) {
+        let i = 0;
+        for (const [matrix, color] of list) {
+          const m = matrix.elements;
+          if ((position.x - m[12]) ** 2 + (position.z - m[14]) ** 2 > radius ** 2) continue;
+          mesh.setMatrixAt(i, matrix);
+          mesh.setColorAt(i++, color);
+        }
+        mesh.count = i;
+        mesh.visible = i !== 0;
+        mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = true;
+      }
+}
 let lastTile = '',
   queue = [];
 function streamWorld(p, dt) {
@@ -500,33 +770,42 @@ function streamWorld(p, dt) {
     const { key, x, z, level } = queue.shift();
     tiles.get(key)?.dispose();
     tiles.set(key, loadTile(x, z, level));
+    if (!level) lastWoodX = Infinity;
   }
 }
 
 // A shared grid supplies a route to the player's vicinity for distant AI.
-// The ten-metre lattice includes the centreline of every bridge.
-const navN = 201,
+// Build this after collision.js has registered the static world.
+const navStep = 5,
+  halfGrid = extent / navStep,
+  navN = halfGrid * 2 + 1,
   cells = navN * navN,
   solid = new Uint8Array(cells),
   cost = new Int32Array(cells);
 const pathQueue = new Int32Array(cells);
-const cellAt = (x, z) =>
-  clamp(Math.round(x / 10) + 100, 0, 200) + navN * clamp(Math.round(z / 10) + 100, 0, 200);
-const cellX = (i) => ((i % navN) - 100) * 10,
-  cellZ = (i) => (Math.floor(i / navN) - 100) * 10;
-for (let i = 0; i < cells; i++) solid[i] = Number(inRiver(cellX(i), cellZ(i)));
-for (const o of obstacles) {
-  const c = cellAt(o.x, o.z);
-  for (let x = -1; x <= 1; x++)
-    for (let z = -1; z <= 1; z++) {
-      const i = c + x + z * navN;
-      if (hypot(cellX(i) - o.x, cellZ(i) - o.z) < o.r + 5) solid[i] = 1;
-    }
+const navIndex = (x) => clamp(Math.round(x / navStep) + halfGrid, 0, navN - 1);
+const cellAt = (x, z) => navIndex(x) + navN * navIndex(z);
+const cellX = (i) => ((i % navN) - halfGrid) * navStep,
+  cellZ = (i) => (Math.floor(i / navN) - halfGrid) * navStep;
+function initializeRoutes() {
+  for (let i = 0; i < cells; i++) solid[i] = Number(terrainBlocked(cellX(i), cellZ(i), 3.95));
 }
 const directions = [1, -1, navN, -navN];
 let navGoal = -1;
 function routesTo(p) {
-  const goal = cellAt(p.x, p.z);
+  let goal = cellAt(p.x, p.z);
+  if (solid[goal]) {
+    let closest = Infinity;
+    for (let i = -3; i <= 3; i++)
+      for (let j = -3; j <= 3; j++) {
+        const at = cellAt(p.x + i * navStep, p.z + j * navStep);
+        const d = hypot(cellX(at) - p.x, cellZ(at) - p.z);
+        if (!solid[at] && d < closest) {
+          closest = d;
+          goal = at;
+        }
+      }
+  }
   if (goal === navGoal) return;
   navGoal = goal;
   cost.fill(-1);
@@ -548,19 +827,26 @@ function routeHeading(u, p) {
   const center = cellAt(u.x, u.z);
   let best = Infinity,
     angle = atan2(p.x - u.x, u.z - p.z);
-  for (let dz = -2; dz <= 2; dz++)
-    for (let dx = -2; dx <= 2; dx++) {
+  for (let dz = -4; dz <= 4; dz++)
+    for (let dx = -4; dx <= 4; dx++) {
       const i = center + dx + dz * navN;
       if (i < 0 || i >= cells || cost[i] < 0) continue;
       const x = cellX(i),
         z = cellZ(i),
         gap = hypot(x - u.x, z - u.z);
       if (gap < 3 || gap > 24) continue;
-      const score = cost[i] * 10 + gap * 0.6 + hypot(x - p.x, z - p.z) * 0.35;
+      const score = cost[i] * navStep + gap * 0.48 + hypot(x - p.x, z - p.z) * 0.12;
       if (score >= best) continue;
       let pass = true;
-      for (let t = 1; t <= 6; t++) {
-        if (terrainBlocked(u.x + ((x - u.x) * t) / 6, u.z + ((z - u.z) * t) / 6)) {
+      const steps = Math.ceil(gap / 1.6);
+      for (let t = 1; t <= steps; t++) {
+        if (
+          terrainBlocked(
+            u.x + ((x - u.x) * t) / steps,
+            u.z + ((z - u.z) * t) / steps,
+            min(3.68, 2.11 + t * 0.47),
+          )
+        ) {
           pass = false;
           break;
         }
@@ -572,14 +858,19 @@ function routeHeading(u, p) {
     }
   return angle;
 }
-function terrainBlocked(x, z) {
-  if (outOfBounds(x, z) || inRiver(x, z)) return true;
-  for (let dz = -1; dz <= 1; dz++)
-    for (let dx = -1; dx <= 1; dx++) {
-      const objects = objectsByTile.get(tileKey(tileIndex(x) + dx, tileIndex(z) + dz));
-      if (objects && objects.some((o) => (x - o.x) ** 2 + (z - o.z) ** 2 < (o.r + 2) ** 2)) return true;
-    }
-  return false;
+function terrainBlocked(x, z, radius = 2.35) {
+  if (
+    max(abs(x), abs(z)) > extent - radius ||
+    inRiver(x, z) ||
+    (abs(z - river(x)) < 23 + radius && abs(x - crossing(x)) > 6)
+  )
+    return true;
+  return nearbySolids(x, z, radius, (o) => {
+    const dx = x - o.x,
+      dz = z - o.z;
+    if (!o.w) return dx * dx + dz * dz < (o.r + radius) ** 2;
+    return abs(dx * o.c + dz * o.s) < o.w + radius && abs(dz * o.c - dx * o.s) < o.l + radius;
+  });
 }
 
 // Static relief and roads are drawn once, then cropped by the rotating radar.

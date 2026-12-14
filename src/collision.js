@@ -1,0 +1,384 @@
+'use strict';
+// Horizontal footprints use a right axis (c,s) and a rearward axis (-s,c).
+const hullWidth = 2.11,
+  hullLength = 3.53;
+function footprint(x, z, angle, w, l, kind) {
+  return { x, z, c: cos(angle), s: sin(angle), w, l, kind, r: hypot(w, l) };
+}
+function vehicleBox(u, x = u.x, z = u.z, angle = u.angle) {
+  return footprint(x, z, angle, hullWidth, hullLength, 'vehicle');
+}
+// Insert static objects into every 12 m cell touched by their bounds. This
+// index stays live even where terrain and vegetation meshes aren't loaded.
+const blocks = new Map(),
+  blockAt = (n) => Math.floor(n / 12),
+  blockId = (i, j) => i * 1024 + j;
+function register(o) {
+  const dx = o.w ? abs(o.c) * o.w + abs(o.s) * o.l : o.r,
+    dz = o.w ? abs(o.s) * o.w + abs(o.c) * o.l : o.r;
+  for (let i = blockAt(o.x - dx); i <= blockAt(o.x + dx); i++)
+    for (let j = blockAt(o.z - dz); j <= blockAt(o.z + dz); j++) {
+      const key = blockId(i, j);
+      if (!blocks.has(key)) blocks.set(key, []);
+      blocks.get(key).push(o);
+    }
+}
+for (const o of obstacles) {
+  if (o.kind === 'rock') register({ ...o, r: o.r * 1.06 });
+  else register({ ...footprint(o.x, o.z, -o.angle, 5.1, 3.62, 'house'), h: o.h, asset: o.kind });
+}
+for (let i = -10; i <= 10; i++)
+  for (let j = -10; j <= 10; j++) for (const t of treesIn(i, j)) register(t);
+// One instanced mesh per crossing. A panel's pose and broken state survive
+// unloading its terrain tile and are restored on a new game.
+function panelModel() {
+  const g = new T.Group();
+  box(g, 0x59402b, 0, 0.7, -1.44, 0.2, 1.5, 0.21);
+  for (const y of [0.51, 1.16]) {
+    box(g, 0x88654a, 0, y, 0, 0.095, 0.17, 2.99);
+    for (const side of [-1, 1]) cyl(g, 0x645546, side * 0.11, y, -1.44, 0.046, 0.04, 'x', metal, 6);
+  }
+  bake(g);
+  return g.children[0];
+}
+const panelAsset = panelModel(),
+  fences = new Map(),
+  falling = new Set();
+function posePanel(o) {
+  const angle = o.fall * 1.54 * o.direction;
+  dummy.position.set(o.x, o.base + 0.124 * o.fall, o.z);
+  dummy.rotation.set(0, o.end < 0 ? pi : 0, angle * o.end);
+  dummy.scale.setScalar(1);
+  dummy.updateMatrix();
+  o.mesh.setMatrixAt(o.index, dummy.matrix);
+  o.mesh.instanceMatrix.needsUpdate = true;
+}
+function makeFence(x) {
+  const mesh = new T.InstancedMesh(panelAsset.geometry, panelAsset.material, 52),
+    panels = [];
+  mesh.userData.persistent = true;
+  mesh.castShadow = mesh.receiveShadow = true;
+  for (const end of [-1, 1])
+    for (const side of [-1, 1])
+      for (let i = 0; i < 13; i++) {
+        const px = x + side * 8,
+          pz = end * (29.5 + i * 3),
+          base = ground(px, pz);
+        const panel = {
+          ...footprint(px, pz, 0, 0.1, 1.51, 'fence'),
+          base,
+          h: base + 1.47,
+          end,
+          mesh,
+          index: panels.length,
+          fall: 0,
+          direction: 1,
+          down: false,
+        };
+        posePanel(panel);
+        panels.push(panel);
+        register(panel);
+      }
+  mesh.computeBoundingSphere();
+  mesh.boundingSphere.radius += 2;
+  fences.set(x, { mesh, panels });
+}
+function advanceFences(dt) {
+  for (const panel of falling) {
+    panel.fall = min(1, panel.fall + dt * 3.7);
+    posePanel(panel);
+    if (panel.fall === 1) falling.delete(panel);
+  }
+}
+function resetFences() {
+  falling.clear();
+  for (const { panels } of fences.values())
+    for (const panel of panels)
+      if (panel.down) {
+        panel.down = false;
+        panel.fall = 0;
+        posePanel(panel);
+      }
+}
+
+for (const x of bridgeXs) {
+  makeFence(x);
+  for (const side of [-1, 1]) {
+    register({ ...footprint(x + side * 6.52, 0, 0, 0.45, 28, 'rail'), h: 5.52, bridge: x });
+    for (const end of [-1, 1]) {
+      register({ ...footprint(x + side * 6.52, end * 27.4, 0, 0.55, 1.09, 'rail'), h: 3.03, bridge: x });
+    }
+  }
+  for (const end of [-1, 1])
+    for (const z of [31, 49, 67])
+      register({ kind: 'pole', x: x + end * 11, z: z * end, r: 0.14, h: 10.2 });
+}
+function nearbySolids(x, z, r, visit) {
+  for (let i = blockAt(x - r); i <= blockAt(x + r); i++)
+    for (let j = blockAt(z - r); j <= blockAt(z + r); j++) {
+      const bucket = blocks.get(blockId(i, j));
+      if (bucket) for (const o of bucket) if (!o.down && visit(o)) return true;
+    }
+  return false;
+}
+// SAT returns the shallowest overlap and an outward unit normal. Both tanks
+// contribute their own axes, so corners are tested during pivot turns too.
+function boxContact(a, b) {
+  const dx = a.x - b.x,
+    dz = a.z - b.z;
+  if (dx * dx + dz * dz >= (a.r + b.r) ** 2) return null;
+  const dot = abs(a.c * b.c + a.s * b.s),
+    cross = abs(a.s * b.c - a.c * b.s);
+  let depth = Infinity,
+    nx,
+    nz;
+  function axis(x, z, span) {
+    const distance = dx * x + dz * z,
+      overlap = span - abs(distance);
+    if (overlap <= 0) return false;
+    if (overlap < depth) {
+      depth = overlap;
+      const sign = distance < 0 ? -1 : 1;
+      nx = x * sign;
+      nz = z * sign;
+    }
+    return true;
+  }
+  if (
+    !axis(a.c, a.s, a.w + b.w * dot + b.l * cross) ||
+    !axis(-a.s, a.c, a.l + b.l * dot + b.w * cross) ||
+    !axis(b.c, b.s, b.w + a.w * dot + a.l * cross) ||
+    !axis(-b.s, b.c, b.l + a.l * dot + a.w * cross)
+  )
+    return null;
+  return { nx, nz, depth, kind: b.kind };
+}
+function roundContact(a, b) {
+  const dx = a.x - b.x,
+    dz = a.z - b.z;
+  if (dx * dx + dz * dz >= (a.r + b.r) ** 2) return null;
+  const x = dx * a.c + dz * a.s,
+    z = -dx * a.s + dz * a.c;
+  const rx = x - clamp(x, -a.w, a.w),
+    rz = z - clamp(z, -a.l, a.l);
+  const len = hypot(rx, rz);
+  if (len >= b.r) return null;
+  if (len === 0) return { nx: a.c, nz: a.s, depth: a.w + b.r - abs(x), kind: b.kind };
+  return {
+    nx: (rx * a.c - rz * a.s) / len,
+    nz: (rx * a.s + rz * a.c) / len,
+    depth: b.r - len,
+    kind: b.kind,
+  };
+}
+function vehicleContact(u, x, z, angle = u.angle) {
+  const a = vehicleBox(u, x, z, angle);
+  const dx = abs(x) + a.w * abs(a.c) + a.l * abs(a.s) - extent,
+    dz = abs(z) + a.w * abs(a.s) + a.l * abs(a.c) - extent;
+  if (dx > 0 || dz > 0)
+    return {
+      kind: 'boundary',
+      nx: dx > dz ? -Math.sign(x) : 0,
+      nz: dx > dz ? 0 : -Math.sign(z),
+      depth: max(dx, dz),
+    };
+  if (abs(z) < 82) {
+    for (const w of [-a.w, a.w])
+      for (const l of [-a.l, a.l]) {
+        const px = x + w * a.c - l * a.s,
+          pz = z + w * a.s + l * a.c;
+        if (inRiver(px, pz)) {
+          const slope = river(px + 0.5) - river(px - 0.5),
+            sign = pz < river(px) ? -1 : 1;
+          return {
+            kind: 'water',
+            nx: (-sign * slope) / hypot(1, slope),
+            nz: sign / hypot(1, slope),
+            depth: 23 - abs(pz - river(px)),
+          };
+        }
+      }
+  }
+  let hit = null;
+  nearbySolids(x, z, a.r, (o) => {
+    hit = o.w ? boxContact(a, o) : roundContact(a, o);
+    if (hit && o.kind === 'fence') hit.panel = o;
+    return hit;
+  });
+  if (hit) return hit;
+  for (const other of units)
+    if (other !== u && other.hp > 0 && abs(x - other.x) < 9 && abs(z - other.z) < 9) {
+      hit = boxContact(a, vehicleBox(other));
+      if (hit) return hit;
+    }
+  return null;
+}
+function turnVehicle(u, delta) {
+  const steps = Math.ceil(abs(delta) / 0.024),
+    before = u.angle;
+  for (let i = 0; i < steps; i++) {
+    const next = u.angle + delta / steps;
+    if (vehicleContact(u, u.x, u.z, next)) break;
+    u.angle = next;
+  }
+  return u.angle - before;
+}
+const contactText = {
+  boundary: '已到达战区边界',
+  water: '河道阻隔 · 请从桥梁通行',
+  house: '碰到房屋',
+  tree: '碰到树干',
+  rail: '碰到桥栏',
+  rock: '碰到岩石',
+  vehicle: '碰到车辆',
+  fence: '碰到围栏',
+  pole: '碰到电杆',
+};
+function impact(u, hit, speed) {
+  if (!u.enemy) $('alert').textContent = contactText[hit.kind];
+  if (speed < 1.6 || clock < u.bumpUntil || distance(u, player) > 65) return;
+  u.bumpUntil = clock + 0.38;
+  const metal = hit.kind === 'rail' || hit.kind === 'vehicle';
+  const d = min(
+    hullWidth / max(0.001, abs(hit.nx * cos(u.angle) + hit.nz * sin(u.angle))),
+    hullLength / max(0.001, abs(hit.nx * sin(u.angle) - hit.nz * cos(u.angle))),
+  );
+  const point = new V(u.x - hit.nx * d, ground(u.x, u.z) + 0.7, u.z - hit.nz * d);
+  puff(point, metal ? 0xffc478 : 0xcab499, metal ? 0.88 : 1.7, metal ? 0.2 : 0.58, 0.58, metal);
+  if (!u.enemy) ride += min(0.037, speed * 0.003);
+}
+function moveVehicle(u, travel) {
+  if (!travel) return;
+  const steps = Math.ceil(abs(travel) / 0.24);
+  let vx = (sin(u.angle) * travel) / steps,
+    vz = (-cos(u.angle) * travel) / steps;
+  for (let i = 0; i < steps; i++) {
+    let hit = vehicleContact(u, u.x + vx, u.z + vz);
+    while (hit?.panel && abs(u.speed) > 1.65) {
+      const panel = hit.panel;
+      panel.down = true;
+      panel.direction = Math.sign(u.x - panel.x) || 1;
+      falling.add(panel);
+      impact(u, hit, abs(u.speed));
+      u.speed *= 0.9;
+      vx *= 0.9;
+      vz *= 0.9;
+      hit = vehicleContact(u, u.x + vx, u.z + vz);
+    }
+    if (hit) {
+      // Advance to first contact, then keep just the tangential displacement.
+      let lo = 0,
+        hi = 1;
+      for (let j = 0; j < 8; j++) {
+        const t = (lo + hi) * 0.5;
+        if (vehicleContact(u, u.x + vx * t, u.z + vz * t)) hi = t;
+        else lo = t;
+      }
+      u.x += vx * lo;
+      u.z += vz * lo;
+      const dot = vx * hit.nx + vz * hit.nz,
+        normalSpeed = abs(dot) / hypot(vx, vz);
+      impact(u, hit, normalSpeed * abs(u.speed));
+      const tangent = Math.sqrt(max(0, 1 - normalSpeed ** 2));
+      if (tangent < 0.25 || dot >= 0) {
+        u.speed = 0;
+        break;
+      }
+      u.speed *= tangent;
+      vx -= dot * hit.nx;
+      vz -= dot * hit.nz;
+      const x = u.x + vx * (1 - lo),
+        z = u.z + vz * (1 - lo);
+      if (vehicleContact(u, x, z)) {
+        u.speed = 0;
+        break;
+      }
+      u.x = x;
+      u.z = z;
+    } else {
+      u.x += vx;
+      u.z += vz;
+    }
+  }
+}
+
+// Sweep the chase camera towards the requested point. Leave trees in the
+// scene and pull in ahead of branches, instead of toggling visibility.
+function cameraLimit(p, dx, dz, lift) {
+  const range = hypot(dx, dz),
+    seen = new Set();
+  let limit = range;
+  nearbySolids(p.x, p.z, range + 4, (o) => {
+    if (seen.has(o)) return;
+    seen.add(o);
+    for (let d = 1.5; d < limit; d += 0.2) {
+      const t = d / range,
+        x = p.x + dx * t - o.x,
+        z = p.z + dz * t - o.z,
+        y = p.body.position.y + 2 + (lift - 2) * t;
+      const crown = o.kind === 'tree';
+      if (y > (crown ? o.y + o.height : o.h) + 0.35) continue;
+      let gap;
+      if (o.w) {
+        const w = abs(x * o.c + z * o.s) - o.w,
+          l = abs(z * o.c - x * o.s) - o.l;
+        gap = max(w, l) - (o.kind === 'house' ? 0.7 : 0);
+      } else {
+        const radius = crown
+          ? max(o.r, (o.y + o.height - y) * 0.24 * smooth(0.08, 0.22, (y - o.y) / o.height))
+          : o.r;
+        gap = hypot(x, z) - radius;
+      }
+      if (gap < 1.45) limit = min(limit, d + (range - d) * smooth(0.35, 1.45, gap));
+    }
+  });
+  return limit / range;
+}
+
+// Ray tests use the actual gaps between bridge beams, roof shapes and fence
+// boards. Reuse one local-space mesh per design, including for unloaded tiles.
+const sceneryRay = new T.Raycaster(),
+  upAxis = new V(0, 1, 0);
+function sceneRange(from, dir, limit) {
+  let d = limit;
+  const seen = new Set();
+  function cast(asset, x, y, z, angle) {
+    sceneryRay.ray.origin.set(from.x - x, from.y - y, from.z - z).applyAxisAngle(upAxis, angle);
+    sceneryRay.ray.direction.copy(dir).applyAxisAngle(upAxis, angle);
+    sceneryRay.far = d;
+    const first = sceneryRay.intersectObject(asset, true)[0];
+    if (first) d = min(d, first.distance);
+  }
+  function visit(o) {
+    if (seen.has(o)) return;
+    seen.add(o);
+    if (o.kind === 'rail') {
+      if (!seen.has(o.bridge)) {
+        seen.add(o.bridge);
+        cast(bridgeAsset, o.bridge, 0, 0, 0);
+      }
+    } else if (o.kind === 'house')
+      cast(houseTypes[o.asset][0], o.x, ground(o.x, o.z) - 0.84, o.z, atan2(o.s, o.c));
+    else if (o.kind === 'fence') cast(panelAsset, o.x, o.base, o.z, o.end < 0 ? pi : 0);
+    else if (o.kind === 'pole') {
+      const center = crossing(o.x),
+        key = 'end' + center + Math.sign(o.z);
+      if (!seen.has(key)) {
+        seen.add(key);
+        cast(approachAsset, center, 1.5, 0, o.z < 0 ? pi : 0);
+      }
+    } else {
+      const dx = o.x - from.x,
+        dz = o.z - from.z;
+      const along = dx * dir.x + dz * dir.z,
+        flat = dir.x ** 2 + dir.z ** 2,
+        det = o.r ** 2 * flat - (dx * dir.z - dz * dir.x) ** 2;
+      if (det < 0 || flat < 1e-9) return;
+      const t = (along - Math.sqrt(det)) / flat;
+      if (t > 0 && t < d && from.y + t * dir.y < o.h) d = t;
+    }
+  }
+  // A box of radius 7 around each sample covers the segment and roof overhang.
+  for (let i = 0; i < d + 5; i += 10) nearbySolids(from.x + dir.x * i, from.z + dir.z * i, 7, visit);
+  return d;
+}

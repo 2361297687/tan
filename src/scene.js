@@ -81,6 +81,18 @@ sun.shadow.mapSize.set(shadowSize, shadowSize);
 const lightOffset = new V(-46, 49, -87);
 sun.shadow.bias = -0.00012;
 sun.shadow.normalBias = 0.03;
+const sunForward = lightOffset.clone().normalize(),
+  sunRight = new V(0, 1, 0).cross(sunForward).normalize(),
+  sunUp = sunForward.clone().cross(sunRight);
+function centerShadows(position) {
+  const target = sun.target.position.copy(position),
+    pitch = 74 / shadowSize;
+  for (const axis of [sunRight, sunUp]) {
+    const d = target.dot(axis);
+    target.addScaledVector(axis, Math.round(d / pitch) * pitch - d);
+  }
+  sun.position.copy(target).add(lightOffset);
+}
 scene.add(sun, sun.target, new T.HemisphereLight(0xc7deff, 0xb2977f, 1.52));
 // The broad colour variation and close grain use different repeat periods.
 // The relief map is linear data; the other maps are sRGB albedos.
@@ -250,7 +262,18 @@ function chalet(detail, roof) {
     wood = 0x513828;
   box(g, 0xfffafa, 0, 2.7, 0, 10, 5.4, 7, plaster);
 
+  // Continuous stone footing, shutter hinges and diagonal bracing on the barn doors.
+  box(g, 0x928577, 0, 0.39, 0, 10.22, 1.62, 7.18, stone);
   for (let s of [-1, 1]) {
+    for (const k of [-1, 1]) {
+      box(g, wood, s * 4.97, 2.92, k * 3.47, 0.21, 4.18, 0.24);
+      box(g, 0x76604a, s * 5.14, 2.27, k * 0.63, 0.076, 2.52, 0.15).rotation.x = k * 0.51;
+      for (const y of [1.41, 3.22]) box(g, 0x353735, s * 5.19, y, k * 1.035, 0.045, 0.092, 0.48);
+      box(g, 0xa59a85, s * 5.12, 2.16, k * 2.5, 0.33, 0.13, 1.34, stone);
+      box(g, wood, s * 5.07, 5.86, k * 1.62, 0.19, 0.19, 4.18).rotation.x = k * 0.54;
+    }
+    box(g, wood, s * 5.14, 4.28, 0, 0.54, 0.17, 3.14);
+    box(g, wood, s * 5.09, 5.92, 0, 0.18, 2.64, 0.14);
     box(g, roof, 0, 6.35, s * 2, 11.6, 0.32, 4.85, plaster).rotation.x = s * 0.54;
     box(g, wood, 0, 5.08, s * 4.11, 11.84, 0.18, 0.18);
     cyl(g, 0x58473b, 0, 5.15, s * 4.22, 0.104, 11.72, 'x', metal, 8);
@@ -262,6 +285,9 @@ function chalet(detail, roof) {
     for (let i = -4; i <= 4; i += 2) {
       for (let y of [2, 3.98]) {
         for (let side of [-1, 1]) box(g, 0x695344, i + side * 0.67, y, s * 3.55, 0.28, 1.36, 0.07);
+        for (const k of [-1, 1])
+          for (const h of [-0.44, 0.44])
+            box(g, 0x302820, i + k * 0.67, y + h, s * 3.607, 0.26, 0.065, 0.06);
         box(g, wood, i, y - 0.68, s * 3.63, 1.32, 0.105, 0.28);
         box(g, wood, i, y, s * 3.55, 1.05, 1.35, 0.13);
         box(g, 0x283139, i, y, s * 3.63, 0.84, 1.14, 0.06);
@@ -282,6 +308,10 @@ function chalet(detail, roof) {
   cyl(g, wood, 0, 7.72, 0, 0.17, 11.85, 'x', metal, 10);
   box(g, 0x8a7462, 3, 7, 0.7, 0.9, 3, 0.86, stone);
   box(g, wood, 3, 8.55, 0.7, 1.07, 0.18, 1.05);
+  for (const k of [-1, 1]) {
+    cyl(g, 0x9b5639, 3 + k * 0.21, 8.82, 0.7, 0.18, 0.47);
+    cyl(g, 0x43352d, 3 + k * 0.21, 9.048, 0.7, 0.14, 0.04);
+  }
   bake(g);
   return g;
 }
@@ -289,42 +319,11 @@ const dummy = new T.Object3D();
 function place(list, x, y, z, w, h, angle, color) {
   dummy.position.set(x, y, z);
   dummy.scale.set(w, h, 1);
-  dummy.rotation.y = angle;
+  dummy.rotation.set(0, angle, 0);
   dummy.updateMatrix();
   list.push([dummy.matrix.clone(), color]);
 }
 const plane = new T.PlaneGeometry(1, 1).translate(0, 0.5, 0);
-const firMaterials = [0, 1, 2].map((i) => {
-  const treeMaterial = new T.MeshLambertMaterial({
-    map: texture('fir' + i + '.png'),
-    alphaTest: 0.37,
-    side: T.DoubleSide,
-  });
-  // Cut away trees between the chase camera and the player.
-  treeMaterial.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <beginnormal_vertex>',
-        `
-      vec3 objectNormal=normalize(vec3(position.x*1.8,.55+position.y,.18));
-    `,
-      )
-      .replace(
-        '#include <project_vertex>',
-        `
-   #include <project_vertex>
-   vec3 treeCenter=(modelViewMatrix*instanceMatrix*vec4(0.,0.,0.,1.)).xyz;
-   // Suppress the narrow edge-on card instead of drawing a dark vertical seam.
-   vec3 across=normalize((modelViewMatrix*instanceMatrix)[0].xyz);
-   float edgeOn=smoothstep(.79,.935,abs(dot(across,normalize(treeCenter))));
-   mvPosition.xyz=mix(mvPosition.xyz,treeCenter,edgeOn);
-   gl_Position=projectionMatrix*mvPosition;
-   if(abs(treeCenter.x)<4.5 && treeCenter.z > -17. && treeCenter.z<2.)
-    gl_Position=vec4(2.,2.,2.,1.);`,
-      );
-  };
-  return treeMaterial;
-});
 const meadow = new T.MeshLambertMaterial({
   map: texture('meadow.png'),
   alphaTest: 0.42,
@@ -338,7 +337,7 @@ meadow.onBeforeCompile = (s) => {
       `
     #include <project_vertex>
     vec3 base=(modelViewMatrix*instanceMatrix)[3].xyz;
-    float shrink=smoothstep(36.,66.,-base.z);
+    float shrink=smoothstep(36.,66.,length(base));
     mvPosition.xyz=mix(mvPosition.xyz,base,shrink);
     gl_Position=projectionMatrix*mvPosition;
   `,
@@ -463,6 +462,8 @@ function vehicleFinish(mesh, id) {
           `
         float rim=pow(1.-max(0.,dot(normal,normalize(vViewPosition))),3.);
         float occlusion=smoothstep(.02,.94,height);
+        float seam=exp(-abs(height-1.69)*9.)*.24+exp(-abs(height-1.34)*17.)*.13;
+        outgoingLight*=1.-seam;
         outgoingLight*=.56+.44*occlusion;
         outgoingLight+=vec3(.64,.81,1.)*(.038*rim+.007)*occlusion;
         outgoingLight+=vec3(.95,.86,.67)*wear*.046+vec3(.72,.022,.002)*tail+vec3(.68,.57,.33)*lamp;
@@ -524,6 +525,21 @@ function vehicleTrim(body, turret, enemy) {
       box(frame, black, s * 0.73, 1.09, z, 0.24, 0.23, 0.15);
       part(frame, new T.TorusGeometry(0.108, 0.037, 6, 14), steel, s * 0.73, 1.01, z + end * 0.116);
     }
+    // Rear stowage catches, rubber mud flaps and cable anchors.
+    box(frame, black, s * 1.56, 0.84, 3.396, 0.85, 0.42, 0.075);
+    for (let k = -2; k <= 2; k++) {
+      box(frame, 0x414038, s * 1.56 + k * 0.135, 0.83, 3.445, 0.045, 0.33, 0.028);
+      cyl(frame, steel, s * 1.56 + k * 0.135, 1.08, 3.469, 0.031, 0.034, 'z', metal, 6);
+    }
+    for (const k of [1.39, 1.74]) {
+      box(frame, khaki, s * k, 1.69, 2.99, 0.165, 0.19, 0.097);
+      box(frame, black, s * k, 1.68, 3.048, 0.076, 0.083, 0.034);
+    }
+    for (const k of [-1, 1]) {
+      cyl(top, steel, s * 0.64 + k * 0.52, 0.77, 2.027, 0.028, 0.036, 'z', metal, 6);
+      box(top, black, s * 0.63 + k * 0.37, 0.894, 1.985, 0.19, 0.084, 0.088);
+      cyl(top, steel, s * 0.63 + k * 0.37, 0.91, 2.044, 0.041, 0.146, 'x', metal, 8);
+    }
     // Engine deck slats and protective bars.
     for (const k of [0.1, 0.55, 1.0]) box(frame, khaki, k * s, 1.72, 2.16, 0.037, 0.048, 1.31);
     for (let j = 0; j < 8; j++) box(frame, black, s * 0.64, 1.565, -3.08 + j * 0.115, 0.69, 0.043, 0.052);
@@ -581,6 +597,19 @@ function vehicleTrim(body, turret, enemy) {
     ],
     0.034,
   );
+  if (!enemy) {
+    for (let i = -6; i <= 6; i++) {
+      const x = 0.105 * i;
+      part(
+        frame,
+        new T.TorusGeometry(0.069, 0.018, 5, 9),
+        0x898471,
+        x,
+        1.2 - 0.16 * cos(x * 2.4),
+        3.481,
+      ).rotation.x = i % 2 ? 0.3 : 1.38;
+    }
+  }
   box(frame, khaki, 0, 1.42, -3.26, 1.15, 0.26, 0.12);
   for (let i = -3; i <= 3; i++) box(frame, black, i * 0.137, 1.42, -3.34, 0.078, 0.21, 0.07);
   for (const g of [frame, top]) {

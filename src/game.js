@@ -1,4 +1,5 @@
 'use strict';
+initializeRoutes();
 const player = tank(false),
   foes = Array.from({ length: 8 }, () => tank(true)),
   units = [player, ...foes];
@@ -171,10 +172,6 @@ resize();
 function distance(a, b) {
   return hypot(a.x - b.x, a.z - b.z);
 }
-function blocked(x, z, unit) {
-  const p = { x, z };
-  return terrainBlocked(x, z) || units.some((u) => u !== unit && u.hp > 0 && distance(p, u) < 5.3);
-}
 function pose(u) {
   const { x, z, angle, body } = u;
   const slopeX = (ground(x + 2, z) - ground(x - 2, z)) * 0.25;
@@ -189,6 +186,7 @@ function reset() {
   for (let e of [...rounds, ...particles]) removeEffect(e);
   rounds.length = particles.length = 0;
   clearPrints();
+  resetFences();
   units.forEach((u) => (u.hp = 0));
   [
     [0, 57, 0],
@@ -202,10 +200,10 @@ function reset() {
     [70, -735, 2.94],
   ].forEach(([x, z, angle], i) => {
     const u = units[i];
-    if (blocked(x, z, u)) {
+    if (vehicleContact(u, x, z, angle)) {
       const ox = x,
         oz = z;
-      for (let k = 1; k < 1024 && blocked(x, z, u); k++) {
+      for (let k = 1; k < 1024 && vehicleContact(u, x, z, angle); k++) {
         x = ox + Math.sqrt(k) * cos(k * 2.4);
         z = oz + Math.sqrt(k) * sin(k * 2.4);
       }
@@ -217,7 +215,9 @@ function reset() {
       bearing: i ? angle : 0,
       nextRoute: 0,
       orbit: 1,
-      avoidUntil: 0,
+      bumpUntil: 0,
+      reverseUntil: 0,
+      stuck: 0,
       hp: 100,
       speed: 0,
       wait: i ? 9 + i * 2 : 0,
@@ -239,6 +239,7 @@ function reset() {
   yaw = 0;
   pitch = 0.145;
   ride = travelPhase = scopePitch = 0;
+  boomLength = 1;
   scoped = false;
   player.turret.rotation.y = player.angle;
   player.gun.rotation.x = 0;
@@ -419,23 +420,7 @@ document.addEventListener('mousemove', (e) => {
   aimTime = clock;
 });
 function drive(u, dt) {
-  const travel = u.speed * dt;
-  const x = u.x + travel * sin(u.angle),
-    z = u.z - travel * cos(u.angle);
-  if (!blocked(x, z, u)) {
-    u.x = x;
-    u.z = z;
-  } else if (abs(x - u.x) > 0.0001 && !blocked(x, u.z, u)) u.x = x;
-  else if (abs(z - u.z) > 0.0001 && !blocked(u.x, z, u)) u.z = z;
-  else {
-    u.speed = 0;
-    if (!u.enemy)
-      $('alert').textContent = outOfBounds(x, z)
-        ? '已到达战区边界'
-        : inRiver(x, z)
-          ? '河道阻隔 · 请从桥梁通行'
-          : '前方受阻';
-  }
+  moveVehicle(u, u.speed * dt);
   updateTreads(u);
   if (abs(u.speed) > 2 && Math.random() < dt * 12) {
     const p = new V(rand(-1.7, 1.7), 0.34, 2.55).applyMatrix4(u.body.matrixWorld);
@@ -449,8 +434,7 @@ function steer(dt) {
   const key = (k) => Number(keys.has('Key' + k)),
     p = player;
   const movement = mobility(p);
-  const turn = (key('D') - key('A')) * dt * 1.13 * movement;
-  p.angle += turn;
+  const turn = turnVehicle(p, (key('D') - key('A')) * dt * 1.13 * movement);
   if (!scoped && clock - aimTime > 0.25) yaw += turn;
   if (!scoped && clock - aimTime > 1.1 && key('W') && !turn && abs(wrap(p.angle - yaw)) < 0.55)
     yaw += wrap(p.angle - yaw) * (1 - Math.exp(-1.45 * dt));
@@ -472,17 +456,17 @@ function steer(dt) {
 
   pivot.set(0, 0.48, 0);
   p.turret.localToWorld(pivot);
-  sun.target.position.copy(p.body.position);
-  sun.position.copy(sun.target.position).add(lightOffset);
+  centerShadows(p.body.position);
   limitView();
   if (scoped) {
     camera.position.copy(pivot);
     camera.rotation.set(-scopePitch + recoil * 0.016, -yaw, 0, 'YXZ');
   } else {
-    chaseCamera(p);
+    chaseCamera(p, dt);
   }
   camera.updateMatrixWorld();
   sky.position.copy(camera.position);
+  updateForest(camera.position);
 
   const crossY = (scoped ? 0 : 0.18) + ride * (scoped ? 2.8 : 2.1);
   $('sight').style.top = (1 - crossY) * 50 + '%';
@@ -492,22 +476,18 @@ function steer(dt) {
   trackAim(p, dt);
   if (trigger && !p.wait) shoot(p);
 }
-function chaseCamera(p) {
+let boomLength = 1;
+function chaseCamera(p, dt) {
   const zoom = 13.35 + abs(p.speed) * 0.105 + recoil * 0.55;
   const lift = 5.45 + sin(pitch - 0.145) * 9.6 + sin(clock * 6) * abs(p.speed) * 0.003;
   const dx = -sin(yaw) * zoom,
     dz = cos(yaw) * zoom;
-  let fraction = 1;
-  // Shorten the camera boom when backed against solid cover.
-  for (let o of obstacles) {
-    const t = clamp(((o.x - p.x) * dx + (o.z - p.z) * dz) / zoom ** 2, 0, 1);
-    const gap = hypot(p.x + t * dx - o.x, p.z + t * dz - o.z);
-    if (gap < o.r + 0.6 && o.h > p.body.position.y + 2 + t * (lift - 2))
-      fraction = min(fraction, max(0.29, t - Math.sqrt((o.r + 0.6) ** 2 - gap ** 2) / zoom));
-  }
+  const desired = cameraLimit(p, dx, dz, lift);
+  boomLength = min(desired, boomLength + (desired - boomLength) * (1 - Math.exp(-6 * dt)));
+  const fraction = boomLength;
   camera.position.set(
     p.x + dx * fraction,
-    p.body.position.y + 2 + (lift - 2) * fraction,
+    p.body.position.y + 2 + (lift - 2) * fraction + 1.65 * (1 - smooth(0.18, 0.5, fraction)),
     p.z + dz * fraction,
   );
   camera.position.y = max(camera.position.y, ground(camera.position.x, camera.position.z) + 1.3);
@@ -551,15 +531,7 @@ function trackAim(p, dt) {
   );
 }
 function trace(from, dir, limit) {
-  let d = limit;
-  for (const o of obstacles) {
-    const x = o.x - from.x,
-      z = o.z - from.z,
-      t = x * dir.x + z * dir.z;
-    if (t <= 0 || t > d + o.r) continue;
-    const square = o.r ** 2 - (x - dir.x * t) ** 2 - (z - dir.z * t) ** 2;
-    if (square > 0 && from.y + dir.y * t < o.h) d = min(d, max(0.05, t - Math.sqrt(square)));
-  }
+  const d = sceneRange(from, dir, limit);
   for (let t = 1; t < d; t += 1.25)
     if (from.y + dir.y * t < ground(from.x + t * dir.x, from.z + t * dir.z)) return t;
   return d;
@@ -571,8 +543,8 @@ function enemyAI(u, dt, i) {
   u.bearing += clamp(wrap(wanted - u.bearing), -maxTurn, maxTurn);
   const movement = mobility(u);
   const crossingNeeded =
-    abs(u.z - river(u.x)) < 40 || (u.z - river(u.x)) * (player.z - river(player.x)) < 0;
-  const follow = d > 70 || crossingNeeded;
+    abs(u.z - river(u.x)) < 75 || (u.z - river(u.x)) * (player.z - river(player.x)) < 0;
+  const follow = d > 48 || (crossingNeeded && d > 26);
   if (follow && (u.nextRoute === undefined || clock >= u.nextRoute || u.lastGoal !== navGoal)) {
     u.course = routeHeading(u, player);
     u.nextRoute = clock + 0.32;
@@ -581,22 +553,32 @@ function enemyAI(u, dt, i) {
   const orbit = (i % 2 ? 1 : -1) * (u.orbit || 1);
   const desired = follow ? u.course : u.bearing + (d < 26 ? 1.9 : 0.87) * orbit;
   const angleError = wrap(desired - u.angle);
-  u.angle += movement * clamp(angleError, -dt * 0.95, dt * 0.95);
+  const backing = clock < u.reverseUntil;
+  const turn = backing ? 0 : turnVehicle(u, movement * clamp(angleError, -dt * 0.95, dt * 0.95));
   const cruise = d > 175 ? 6.8 : 3.3;
-  u.speed = clock < 4 ? 0 : cruise * movement * (follow ? max(0, cos(angleError)) : 1);
+  u.speed =
+    clock < 4
+      ? 0
+      : movement *
+        (backing ? -3.6 : cruise * (follow ? max(0, cos(min(pi, abs(angleError) * 1.55))) : 1));
   const oldX = u.x,
     oldZ = u.z;
   drive(u, dt);
   if (
-    !follow &&
+    !backing &&
     clock > 4 &&
     movement &&
-    hypot(u.x - oldX, u.z - oldZ) < dt * 0.4 &&
-    clock > u.avoidUntil
+    abs(turn) < dt * 0.05 &&
+    hypot(u.x - oldX, u.z - oldZ) < dt * 0.4
   ) {
-    u.orbit = -u.orbit;
-    u.avoidUntil = clock + 3.5;
-  }
+    u.stuck += dt;
+    if (u.stuck > 0.45) {
+      u.reverseUntil = clock + 1.05;
+      u.nextRoute = u.reverseUntil;
+      u.orbit = -u.orbit;
+      u.stuck = 0;
+    }
+  } else u.stuck = 0;
   pose(u);
   if (d < 90 && !u.wait && u.wear.gun < 3 && abs(wrap(wanted - u.bearing)) < 0.12) {
     const target = player.body.position.clone();
@@ -988,6 +970,7 @@ function loop(now) {
     if (e.hp && active) enemyAI(e, dt, i);
     e.body.visible = e.hp > 0 && distance(e, player) < 285;
   });
+  advanceFences(dt);
   effects(dt);
   hud();
   renderer.render(scene, camera);
