@@ -1,0 +1,618 @@
+'use strict';
+const player = tank(false),
+  foes = Array.from({ length: 5 }, () => tank(true)),
+  units = [player, ...foes];
+const keys = new Set(),
+  rounds = [],
+  particles = [];
+const cooldown = 1.65,
+  radius = 94;
+let active = false,
+  dirty = true,
+  quality = 1;
+let yaw,
+  pitch,
+  mode = 'loading',
+  clock = 0,
+  recoil,
+  damage,
+  aimTime = 0,
+  noticeTime = 0,
+  trigger = false,
+  muted = false;
+const aim = new V(),
+  ray = new V(),
+  temp = new V(),
+  flash = new T.PointLight(0xffa638, 0, 16);
+scene.add(flash);
+for (const e of foes) {
+  e.marker = document.createElement('div');
+  e.marker.className = 'marker';
+  e.marker.innerHTML = '<i></i><div></div><span></span>';
+  $('markers').append(e.marker);
+}
+function resize() {
+  camera.aspect = innerWidth / innerHeight;
+  camera.fov = camera.aspect < 1.3 ? 64 : 54;
+  camera.updateProjectionMatrix();
+  dirty = true;
+  renderer.setPixelRatio(min(devicePixelRatio, 1.45, 1800 / innerWidth) * quality);
+  renderer.setSize(innerWidth, innerHeight);
+}
+addEventListener('resize', resize);
+resize();
+function distance(a, b) {
+  return hypot(a.x - b.x, a.z - b.z);
+}
+function blocked(x, z, unit) {
+  const p = { x, z };
+  return (
+    hypot(x, z) > radius ||
+    obstacles.some((o) => distance(p, o) < o.r + 2) ||
+    units.some((u) => u !== unit && u.hp > 0 && distance(p, u) < 5.3)
+  );
+}
+function pose(u) {
+  const { x, z, angle, body } = u;
+  const slopeX = (ground(x + 2, z) - ground(x - 2, z)) * 0.25;
+  const slopeZ = (ground(x, z + 2) - ground(x, z - 2)) * 0.25;
+  body.position.set(x, ground(x, z), z);
+  body.rotation.set(-Math.atan(slopeZ), 0, Math.atan(slopeX));
+  body.rotateY(-angle);
+  u.turret.rotation.y = angle - u.bearing;
+  u.gun.position.z = -1.26 + u.kick * 0.53;
+}
+function reset() {
+  for (let e of [...rounds, ...particles]) removeEffect(e);
+  rounds.length = particles.length = 0;
+  units.forEach((u) => (u.hp = 0));
+  [
+    [0, 52, -0.28],
+    [-10, -6, 2],
+    [18, 13, 2.7],
+    [37, -27, 3.5],
+    [-51, -49, 1.9],
+    [-55, 4, 1.4],
+  ].forEach(([x, z, angle], i) => {
+    const u = units[i];
+    if (blocked(x, z, u)) {
+      const ox = x,
+        oz = z;
+      for (let k = 1; k < 1024 && blocked(x, z, u); k++) {
+        x = ox + Math.sqrt(k) * cos(k * 2.4);
+        z = oz + Math.sqrt(k) * sin(k * 2.4);
+      }
+    }
+    Object.assign(u, {
+      x,
+      z,
+      angle,
+      bearing: i ? angle : 0,
+      hp: i ? 2 : 100,
+      speed: 0,
+      wait: i ? 9 + i * 2 : 0,
+      kick: 0,
+    });
+    u.body.visible = true;
+    pose(u);
+  });
+  yaw = 0;
+  pitch = 0.145;
+  recoil = damage = clock = noticeTime = 0;
+  aimTime = -1;
+  flash.intensity = 0;
+  $('feedback').textContent = '';
+  $('menu').hidden = true;
+  mode = 'play';
+  dirty = true;
+  active = false;
+  last = performance.now();
+}
+let audio, motor, volume;
+function enableAudio() {
+  if (!window.AudioContext || muted) return;
+  if (!audio) {
+    audio = new AudioContext();
+    motor = audio.createOscillator();
+    volume = audio.createGain();
+    motor.type = 'triangle';
+    motor.frequency.value = 35;
+    volume.gain.value = 0.03;
+    motor.connect(volume).connect(audio.destination);
+    motor.start();
+  }
+  audio.resume();
+}
+function boom(strength) {
+  if (!audio || muted) return;
+  const buffer = audio.createBuffer(1, audio.sampleRate * 0.85, audio.sampleRate),
+    data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  const source = audio.createBufferSource(),
+    gain = audio.createGain(),
+    filter = audio.createBiquadFilter();
+  source.buffer = buffer;
+  filter.type = 'lowpass';
+  const t = audio.currentTime;
+  filter.frequency.setValueAtTime(1800, t);
+  filter.frequency.exponentialRampToValueAtTime(70, t + 0.42);
+  gain.gain.setValueAtTime(strength, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + 0.84);
+  source.connect(filter).connect(gain).connect(audio.destination);
+  source.start();
+}
+function toggleAudio() {
+  muted = !muted;
+  $('wave').setAttribute('d', muted ? 'M16 9l6 6m0-6-6 6' : 'M16 8q4 4 0 8M19 5q7 7 0 14');
+  if (!muted) enableAudio();
+  else audio?.suspend();
+}
+function stop(state) {
+  mode = state;
+  keys.clear();
+  trigger = false;
+  audio?.suspend();
+  if (document.pointerLockElement) document.exitPointerLock();
+  $('menu').hidden = false;
+  $('resume').hidden = state !== 'paused';
+  $('headline').textContent = { paused: '战斗暂停', victory: '山谷已占领', defeat: '战车被击毁' }[state];
+  $('result').textContent =
+    '已击毁 ' + foes.filter((u) => !u.hp).length + ' / 5　 ·　 剩余装甲 ' + player.hp + '%';
+}
+function capture() {
+  try {
+    $('world')
+      .requestPointerLock?.()
+      ?.catch(() => {});
+  } catch {}
+}
+function resume() {
+  mode = 'play';
+  dirty = true;
+  $('menu').hidden = true;
+  enableAudio();
+  capture();
+  last = performance.now();
+}
+$('sound').onclick = toggleAudio;
+$('pause').onclick = () => stop('paused');
+$('resume').onclick = resume;
+$('restart').onclick = () => {
+  reset();
+  resume();
+};
+addEventListener('keydown', (e) => {
+  if (e.repeat) return;
+  if (e.code === 'KeyM') toggleAudio();
+  if (e.code === 'KeyP' || e.code === 'Escape') {
+    if (mode === 'play') stop('paused');
+    else if (mode === 'paused' && e.code === 'KeyP') resume();
+  } else if (mode === 'play') {
+    keys.add(e.code);
+    if (['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(e.code)) active = true;
+    enableAudio();
+  }
+});
+addEventListener('keyup', (e) => keys.delete(e.code));
+addEventListener('blur', () => {
+  if (mode === 'play') stop('paused');
+});
+document.addEventListener('pointerlockchange', () => {
+  if (!document.pointerLockElement && mode === 'play') stop('paused');
+});
+$('world').addEventListener('mousedown', (e) => {
+  if (e.button !== 0 || mode !== 'play') return;
+  enableAudio();
+  capture();
+  active = true;
+  trigger = true;
+  if (!player.wait) steer(0);
+});
+addEventListener('mouseup', () => (trigger = false));
+document.addEventListener('mousemove', (e) => {
+  if (mode !== 'play' || (!document.pointerLockElement && e.target !== $('world'))) return;
+  dirty = true;
+  yaw += clamp(e.movementX, -130, 130) * 0.0026;
+  pitch = clamp(pitch + clamp(e.movementY, -90, 90) * 0.0017, -0.065, 0.64);
+  aimTime = clock;
+});
+function drive(u, dt) {
+  const travel = u.speed * dt;
+  const x = u.x + travel * sin(u.angle),
+    z = u.z - travel * cos(u.angle);
+  if (!blocked(x, z, u)) {
+    u.x = x;
+    u.z = z;
+  } else if (!blocked(x, u.z, u)) u.x = x;
+  else if (!blocked(u.x, z, u)) u.z = z;
+  else {
+    u.speed = 0;
+    if (!u.enemy) $('alert').textContent = hypot(x, z) > radius ? '已到达战区边界' : '前方受阻';
+  }
+  if (abs(u.speed) > 2 && Math.random() < dt * 12) {
+    const p = new V(rand(-1.7, 1.7), 0.34, 2.55).applyMatrix4(u.body.matrixWorld);
+    puff(p, 0xbfa783, 1.45, 0.68, 0.28);
+  }
+}
+function wrap(a) {
+  return atan2(sin(a), cos(a));
+}
+function steer(dt) {
+  const key = (k) => Number(keys.has('Key' + k)),
+    p = player;
+  const turn = (key('D') - key('A')) * dt * 1.13;
+  p.angle += turn;
+  if (clock - aimTime > 0.25 && turn) yaw += turn;
+  if (clock - aimTime > 1.1 && key('W') && !turn && abs(wrap(p.angle - yaw)) < 0.55)
+    yaw += wrap(p.angle - yaw) * (1 - Math.exp(-1.45 * dt));
+  p.speed += (key('W') * 13 - key('S') * 8 - p.speed) * (1 - Math.exp(-dt * 3));
+  $('alert').textContent = '';
+  drive(p, dt);
+  p.bearing = yaw;
+  pose(p);
+  const zoom = 13.35 + abs(p.speed) * 0.105 + recoil * 0.55;
+  const lift = 5.45 + sin(pitch - 0.145) * 9.6 + sin(clock * 6) * abs(p.speed) * 0.003;
+  const dx = -sin(yaw) * zoom,
+    dz = cos(yaw) * zoom;
+  let fraction = 1;
+  // Shorten the camera boom when backed against solid cover.
+  for (let o of obstacles) {
+    const t = clamp(((o.x - p.x) * dx + (o.z - p.z) * dz) / zoom ** 2, 0, 1);
+    const gap = hypot(p.x + t * dx - o.x, p.z + t * dz - o.z);
+    if (gap < o.r + 0.6 && o.h > p.body.position.y + 2 + t * (lift - 2))
+      fraction = min(fraction, max(0.29, t - Math.sqrt((o.r + 0.6) ** 2 - gap ** 2) / zoom));
+  }
+  camera.position.set(
+    p.x + dx * fraction,
+    p.body.position.y + 2 + (lift - 2) * fraction,
+    p.z + dz * fraction,
+  );
+  camera.rotation.set(-pitch + recoil * 0.028, -yaw, 0, 'YXZ');
+  camera.updateMatrixWorld();
+  sky.position.copy(camera.position);
+  sun.target.position.copy(p.body.position);
+  sun.position.copy(sun.target.position).add(temp.set(-62, 82, -35));
+  ray.set(0, 0.18, 0.5).unproject(camera).sub(camera.position).normalize();
+  let d = trace(camera.position, ray, 260);
+  for (let u of foes) {
+    if (!u.hp) continue;
+    temp
+      .copy(u.body.position)
+      .add(new V(0, 1.46, 0))
+      .sub(camera.position);
+    const t = temp.dot(ray);
+    if (t > 0 && t < d && temp.lengthSq() - t * t < 5.7) d = t;
+  }
+  aim.copy(camera.position).addScaledVector(ray, d);
+  temp.copy(aim).sub(p.body.position);
+  p.turret.rotation.y = p.angle - atan2(temp.x, -temp.z);
+  p.gun.rotation.x =
+    clamp(atan2(temp.y - 2.2, max(1, hypot(temp.x, temp.z) - 1.6)), -0.22, 0.35) + recoil * 0.056;
+  if (trigger && !p.wait) shoot(p, aim);
+}
+function trace(from, dir, limit) {
+  let d = limit;
+  for (const o of obstacles) {
+    const x = o.x - from.x,
+      z = o.z - from.z,
+      t = x * dir.x + z * dir.z;
+    if (t <= 0 || t > d + o.r) continue;
+    const square = o.r ** 2 - (x - dir.x * t) ** 2 - (z - dir.z * t) ** 2;
+    if (square > 0 && from.y + dir.y * t < o.h) d = min(d, max(0.05, t - Math.sqrt(square)));
+  }
+  for (let t = 1; t < d; t += 1.25)
+    if (from.y + dir.y * t < ground(from.x + t * dir.x, from.z + t * dir.z)) return t;
+  return d;
+}
+function enemyAI(u, dt, i) {
+  const d = distance(player, u);
+  u.bearing = atan2(player.x - u.x, u.z - player.z);
+  const desired = u.bearing + (d < 26 ? 1.68 : d < 50 ? 0.87 : 0.19) * (i % 2 ? 1 : -1);
+  u.angle += clamp(wrap(desired - u.angle), -dt * 0.54, dt * 0.54);
+  u.speed = clock < 4 ? 0 : 3.3;
+  drive(u, dt);
+  pose(u);
+  if (d < 90 && !u.wait) {
+    const target = player.body.position.clone();
+    target.y += 1.48;
+    const from = u.body.position.clone();
+    from.y += 2.2;
+    const dir = target.clone().sub(from).normalize();
+    if (trace(from, dir, d) >= d - 1) {
+      target.x += rand(-3.5, 3.5);
+      target.z += rand(-3.5, 3.5);
+      shoot(u, target);
+    } else u.wait = 0.6;
+  }
+}
+const orb = new T.SphereGeometry(0.15, 8, 6),
+  tracer = new T.MeshBasicMaterial({ color: 0xffec88 });
+function puff(p, color, size, maxAge, opacity = 1, fire = false) {
+  const m = new T.Sprite(
+    new T.SpriteMaterial({
+      map: soft,
+      color,
+      depthWrite: false,
+      transparent: true,
+      blending: fire ? T.AdditiveBlending : T.NormalBlending,
+    }),
+  );
+  m.position.copy(p);
+  scene.add(m);
+  particles.push({
+    m,
+    size,
+    maxAge,
+    opacity,
+    age: 0,
+    velocity: new V(rand(-1, 1), rand(1, 3.7), rand(-1, 1)),
+  });
+}
+function removeEffect(e) {
+  scene.remove(e.m);
+  if (e.m.isSprite) e.m.material.dispose();
+}
+function shoot(u, target) {
+  u.wait = u.enemy ? rand(5.5, 8) : cooldown;
+  u.kick = 1;
+  const from = u.gun.localToWorld(new V(0, 0, -0.5)),
+    tip = u.gun.localToWorld(new V(0, 0, -5.8));
+  const m = new T.Mesh(orb, tracer);
+  m.position.copy(from);
+  scene.add(m);
+  const dir = target.clone().sub(from).normalize();
+  rounds.push({ m, dir, u, left: trace(from, dir, 245) });
+  puff(tip, 0xff9e24, 5, 0.16, 1, true);
+  puff(tip, 0xffe3a0, 3, 0.11, 1, true);
+  puff(tip, 0xada59a, 3, 0.69, 0.55);
+  if (!u.enemy) {
+    recoil = 1;
+    flash.position.copy(tip);
+    flash.intensity = 240;
+  }
+  boom(u.enemy ? 0.38 : 1.6);
+}
+function explode(p, big) {
+  boom(big ? 1.4 : 0.5);
+  for (let i = 0; i < (big ? 18 : 6); i++) {
+    const pos = p.clone().add(new V(rand(-1, 1), rand(-0.3, 1), rand(-1, 1)));
+    puff(pos, 0xff761a, big ? 9 : 4, rand(0.17, 0.53), 1, true);
+    puff(pos, 0x3a3934, big ? 6 : 3, rand(0.65, 2), 0.82);
+  }
+}
+function effects(dt) {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const e = particles[i];
+    e.age += dt;
+    const t = e.age / e.maxAge;
+    if (t >= 1) {
+      removeEffect(e);
+      particles.splice(i, 1);
+      continue;
+    }
+    e.m.position.addScaledVector(e.velocity, dt);
+    e.m.scale.setScalar(e.size * (0.46 + t));
+    e.m.material.opacity = e.opacity * (1 - t);
+  }
+  for (let i = rounds.length - 1; i >= 0; i--) {
+    const r = rounds[i],
+      p = r.m.position;
+    let step = min(r.left, dt * (r.u.enemy ? 54 : 112)),
+      hit = null;
+    for (const u of units) {
+      if (!u.hp || u.enemy === r.u.enemy) continue;
+      temp.copy(u.body.position).sub(p);
+      temp.y += 1.38;
+      const t = clamp(temp.dot(r.dir), 0, step);
+      temp.addScaledVector(r.dir, -t);
+      if (temp.x ** 2 + temp.z ** 2 + (temp.y * 1.44) ** 2 < 5.8) {
+        step = t;
+        hit = u;
+      }
+    }
+    p.addScaledVector(r.dir, step);
+    r.left -= step;
+    if (!hit && r.left > 0) {
+      puff(p, 0xffbb44, 0.8, 0.1, 1, true);
+      continue;
+    }
+    removeEffect(r);
+    rounds.splice(i, 1);
+    if (hit) {
+      hit.hp = max(0, hit.hp - (hit.enemy ? 1 : 10));
+      hit.body.visible = hit.hp > 0;
+      if (hit.enemy) {
+        $('feedback').textContent = hit.hp ? '命中' : '击毁 +1';
+        noticeTime = clock + 1.1;
+      } else damage = 1;
+    }
+    explode(p, hit && !hit.hp);
+    if (!player.hp || !foes.some((e) => e.hp)) {
+      stop(player.hp ? 'victory' : 'defeat');
+      break;
+    }
+  }
+}
+const compass = $('compass').getContext('2d'),
+  radar = $('radar').getContext('2d');
+function instruments() {
+  const c = compass,
+    deg = ((((yaw * 180) / pi) % 360) + 360) % 360;
+  c.clearRect(0, 0, 920, 140);
+  c.textAlign = 'center';
+  c.fillStyle = 'white';
+  for (let i = Math.floor(deg / 5) * 5 - 55; i <= deg + 55; i += 5) {
+    const x = 460 + (i - deg) * 8.5,
+      v = (i + 360) % 360;
+    c.globalAlpha = clamp((450 - abs(x - 460)) / 107, 0, 1);
+    c.fillRect(x, 59, 2, v % 15 ? 9 : 17);
+    if (!(v % 15)) {
+      c.font = v % 45 ? 'bold 22px Arial' : 'bold 29px Arial';
+      c.fillText(v % 45 ? v : ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][v / 45], x, 47);
+    }
+  }
+  c.fillStyle = '#ffca48';
+  c.globalAlpha = 1;
+  c.beginPath();
+  c.moveTo(460, 67);
+  c.lineTo(450, 88);
+  c.lineTo(470, 88);
+  c.fill();
+  c.font = 'bold 26px Arial';
+  c.fillText((Math.round(deg) % 360) + '°', 460, 119);
+  const r = radar;
+  r.clearRect(0, 0, 440, 440);
+  r.save();
+  r.translate(220, 220);
+  function circle(x, y, radius, fill, stroke, width = 2) {
+    r.beginPath();
+    r.arc(x, y, radius, 0, pi * 2);
+    if (fill) {
+      r.fillStyle = fill;
+      r.fill();
+    }
+    if (stroke) {
+      r.strokeStyle = stroke;
+      r.lineWidth = width;
+      r.stroke();
+    }
+  }
+  circle(0, 0, 207, '#111c20b8', '#ffffffaa', 3);
+  circle(0, 0, 197, '#2d3830e6', '#ffffff73');
+  r.clip();
+  r.save();
+  r.rotate(-yaw);
+  r.scale(1.63, 1.63);
+  r.translate(-player.x, -player.z);
+  circle(0, 0, radius, '#50604a', '#dfb268', 1);
+  for (let j of [0, 1]) {
+    r.beginPath();
+    for (let t = -122; t < 123; t += 2) r.lineTo(j ? t : mainRoad(t), j ? 9 * sin(t * 0.033) - 17 : t);
+    r.strokeStyle = '#b6a58386';
+    r.lineWidth = 6;
+    r.stroke();
+  }
+  for (let o of obstacles) {
+    r.fillStyle = o.r > 5 ? '#202729' : '#414837';
+    r.fillRect(o.x - o.r, o.z - o.r, o.r * 2, o.r * 2);
+  }
+  r.restore();
+  r.strokeStyle = '#ffffff41';
+  r.lineWidth = 1;
+  for (let i = -180; i <= 180; i += 60) {
+    r.beginPath();
+    r.moveTo(i, -200);
+    r.lineTo(i, 200);
+    r.moveTo(-200, i);
+    r.lineTo(200, i);
+    r.stroke();
+  }
+  circle(0, 0, 98, null, '#ffffff5c');
+  r.beginPath();
+  r.moveTo(0, 0);
+  r.arc(0, 0, 197, -2.25, -0.89);
+  r.closePath();
+  r.fillStyle = '#fff6b326';
+  r.fill();
+  r.stroke();
+  r.font = 'bold 25px Arial';
+  r.textAlign = 'center';
+  r.fillStyle = '#fff';
+  r.fillText('N', -sin(yaw) * 172, -cos(yaw) * 172 + 9);
+  for (let u of foes) {
+    if (!u.hp) continue;
+    const angle = atan2(u.x - player.x, player.z - u.z) - yaw,
+      d = min(185, distance(player, u) * 1.63);
+    r.save();
+    r.translate(sin(angle) * d, -cos(angle) * d);
+    r.rotate(pi / 4);
+    r.fillStyle = '#ff5448';
+    r.fillRect(-8, -8, 16, 16);
+    r.strokeStyle = '#ffb1a1';
+    r.strokeRect(-8, -8, 16, 16);
+    r.restore();
+  }
+  r.rotate(player.angle - yaw);
+  r.beginPath();
+  r.moveTo(0, -21);
+  r.lineTo(14, 15);
+  r.lineTo(0, 9);
+  r.lineTo(-14, 15);
+  r.closePath();
+  r.strokeStyle = '#282718';
+  r.lineWidth = 4;
+  r.stroke();
+  r.fillStyle = '#ffcf49';
+  r.fill();
+  r.restore();
+}
+function hud() {
+  instruments();
+  $('remaining').textContent = '0' + foes.filter((u) => u.hp).length;
+  $('hp').textContent = player.hp;
+  $('health').style.width = player.hp + '%';
+  $('health').style.backgroundColor = player.hp > 30 ? '' : '#ff6044';
+  $('speed').textContent = Math.round(abs(player.speed) * 3.6);
+  $('ready').textContent = player.wait ? '装填 ' + player.wait.toFixed(1) + 's' : '已装填';
+  $('reload').style.strokeDashoffset = (157.1 * player.wait) / cooldown;
+  $('damage').style.opacity = damage;
+  if (clock > noticeTime) $('feedback').textContent = '';
+  for (let e of foes) {
+    const d = distance(e, player),
+      marker = e.marker;
+    temp.copy(e.body.position);
+    temp.y += 3.35;
+    const dir = temp.clone().sub(camera.position),
+      len = dir.length();
+    temp.project(camera);
+    marker.hidden =
+      !e.hp ||
+      d > 108 ||
+      abs(temp.x) > 0.97 ||
+      abs(temp.y) > 0.9 ||
+      temp.z >= 1 ||
+      trace(camera.position, dir.normalize(), len) < len - 2;
+    if (marker.hidden) continue;
+    marker.style.left = (temp.x + 1) * 50 + '%';
+    marker.style.top = 'calc(' + (1 - temp.y) * 50 + '% - 26px)';
+    marker.style.setProperty('--life', e.hp * 50 + '%');
+    marker.lastChild.textContent = Math.round(d) + ' m';
+  }
+}
+let last = performance.now();
+function loop(now) {
+  requestAnimationFrame(loop);
+  const interval = (now - last) / 1000,
+    dt = clamp(interval, 0, 0.1);
+  last = now;
+  if (active && clock > 0.35 && interval > 0.09 && quality > 0.55) {
+    quality *= 0.8;
+    resize();
+  }
+  if (mode !== 'play' || (!active && !dirty)) return;
+  dirty = false;
+  if (active) clock += dt;
+  recoil *= Math.exp(-10 * dt);
+  damage *= Math.exp(-3 * dt);
+  flash.intensity *= Math.exp(-24 * dt);
+  for (const u of units) {
+    if (active) u.wait = max(0, u.wait - dt);
+    u.kick *= Math.exp(-6 * dt);
+  }
+  steer(dt);
+  if (audio) {
+    motor.frequency.value = 35 + abs(player.speed) * 2.6;
+    volume.gain.value = 0.024 + abs(player.speed) * 0.004;
+  }
+  foes.forEach((e, i) => {
+    if (e.hp && active) enemyAI(e, dt, i);
+  });
+  effects(dt);
+  hud();
+  renderer.render(scene, camera);
+}
+resources.then(() => {
+  reset();
+  $('loading').hidden = true;
+  requestAnimationFrame(loop);
+});
