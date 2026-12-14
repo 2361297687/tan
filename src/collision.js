@@ -23,9 +23,37 @@ function register(o) {
       blocks.get(key).push(o);
     }
 }
+const shoreStones = new Map();
+for (let ix = -10; ix <= 10; ix++)
+  for (let iz = -1; iz <= 1; iz++) {
+    const stones = [],
+      cx = tileSize * ix;
+    const shoreRoll = sequence(ix + 13, iz + 61);
+    for (let i = 0; i < 125; i++) {
+      const px = cx + shoreRoll(-50, 50),
+        pz = river(px) + (i % 2 ? 1 : -1) * shoreRoll(18.5, 24.5);
+      if (tileIndex(pz) !== iz || abs(px - crossing(px)) < 9) continue;
+      const r = shoreRoll(0.13, 0.85);
+      const y = terrainHeight(px, pz);
+      dummy.position.set(px, y, pz);
+      dummy.rotation.set(0, shoreRoll(0, pi), 0.2);
+      dummy.scale.set(1.5 * r, 0.82 * r, r);
+      dummy.updateMatrix();
+      const matrix = dummy.matrix.clone();
+      stones.push([matrix]);
+      register({ kind: 'rock', x: px, z: pz, r: r * 1.26, h: y + r * 0.88, matrix, loose: r < 0.68 });
+    }
+    if (stones.length) shoreStones.set(tileKey(ix, iz), stones);
+  }
 for (const o of obstacles) {
-  if (o.kind === 'rock') register({ ...o, r: o.r * 1.06 });
-  else {
+  if (o.kind === 'rock') {
+    dummy.position.set(o.x, terrainHeight(o.x, o.z) - 0.22, o.z);
+    dummy.rotation.set(0.17, o.angle, 0.14);
+    dummy.scale.set(o.r * 1.18, o.r * 0.91, o.r);
+    dummy.updateMatrix();
+    o.matrix = dummy.matrix.clone();
+    register({ ...o, r: o.r * 1.06 });
+  } else {
     o.collider = {
       ...footprint(o.x, o.z, -o.angle, 5.1, 3.62, 'house'),
       h: o.h,
@@ -128,12 +156,13 @@ for (const x of bridgeXs) {
       register({ kind: 'pole', x: x + end * 11, z: z * end, r: 0.14, h: 10.2 });
 }
 const wrecks = new Set();
-function nearbySolids(x, z, r, visit) {
+function nearbySolids(x, z, r, visit, includeLoose = false) {
   for (const o of wrecks) if (abs(o.x - x) < r + o.r && abs(o.z - z) < r + o.r && visit(o)) return true;
   for (let i = blockAt(x - r); i <= blockAt(x + r); i++)
     for (let j = blockAt(z - r); j <= blockAt(z + r); j++) {
       const bucket = blocks.get(blockId(i, j));
-      if (bucket) for (const o of bucket) if (!o.down && visit(o)) return true;
+      if (bucket)
+        for (const o of bucket) if (!o.down && (includeLoose || !o.loose) && visit(o)) return true;
     }
   return false;
 }
@@ -256,16 +285,15 @@ const contactText = {
 };
 function impact(u, hit, speed) {
   if (!u.enemy) $('alert').textContent = contactText[hit.kind];
+  if (hit.kind === 'boundary' || hit.kind === 'water') return;
   if (speed < 1.6 || clock < u.bumpUntil || distance(u, player) > 65) return;
   u.bumpUntil = clock + 0.38;
-  const metal = ['rail', 'vehicle', 'wreck'].includes(hit.kind);
   const d = min(
     hullWidth / max(0.001, abs(hit.nx * cos(u.angle) + hit.nz * sin(u.angle))),
     hullLength / max(0.001, abs(hit.nx * sin(u.angle) - hit.nz * cos(u.angle))),
   );
   const point = new V(u.x - hit.nx * d, ground(u.x, u.z) + 0.7, u.z - hit.nz * d);
-  puff(point, metal ? 0xffc478 : 0xcab499, metal ? 0.88 : 1.7, metal ? 0.2 : 0.58, 0.58, metal);
-  if (!u.enemy) ride += min(0.037, speed * 0.003);
+  contactBurst(u, hit, speed, point);
 }
 function moveVehicle(u, travel) {
   if (!travel) return;
@@ -281,12 +309,15 @@ function moveVehicle(u, travel) {
       if (tree) topple(hit.object, vx, vz);
       else knockPanel(hit.object, vx);
       impact(u, hit, speed);
+      if (tree) ram(u, hit, speed);
+      if (!u.hp || !mobility(u)) break;
       const factor = tree ? 0.58 : 0.9;
       u.speed *= factor;
       vx *= factor;
       vz *= factor;
       hit = vehicleContact(u, u.x + vx, u.z + vz);
     }
+    if (!u.hp || !mobility(u)) break;
     if (hit) {
       // Advance to first contact, then keep just the tangential displacement.
       let lo = 0,
@@ -301,7 +332,9 @@ function moveVehicle(u, travel) {
       const dot = vx * hit.nx + vz * hit.nz,
         normalSpeed = abs(dot) / hypot(vx, vz);
       const speed = normalSpeed * abs(u.speed);
-      impact(u, hit, speed);
+      const closing = closingSpeed(hit, speed);
+      impact(u, hit, closing);
+      ram(u, hit, speed);
       if (hit.kind === 'house' && speed >= 4.1 && clock >= u.wallUntil) {
         u.wallUntil = clock + 0.6;
         const wall = hit.object;
@@ -310,10 +343,7 @@ function moveVehicle(u, travel) {
         u.speed = 0;
         break;
       }
-      if (hit.other || hit.kind === 'wreck') {
-        ram(u, hit, speed);
-        if (!u.hp || !mobility(u)) break;
-      }
+      if (!u.hp || !mobility(u)) break;
       const tangent = Math.sqrt(max(0, 1 - normalSpeed ** 2));
       if (tangent < 0.25 || dot >= 0) {
         u.speed = 0;
@@ -373,16 +403,18 @@ function cameraLimit(p, dx, dz, lift) {
 // Ray tests use the actual gaps between bridge beams, roof shapes and fence
 // boards. Reuse one local-space mesh per design, including for unloaded tiles.
 const treeRayMeshes = pines.map(([core]) => new T.Mesh(core, pineMaterials[0]));
+const stoneRayMesh = new T.Mesh(rocks[0], rockMat);
 const sceneryRay = new T.Raycaster(),
   upAxis = new V(0, 1, 0);
 function sceneRange(from, dir, limit, result) {
   let d = limit,
     nearest = null,
     candidate;
-  function accept(t) {
+  function accept(t, normal) {
     if (t >= 0 && t <= d) {
       d = t;
       nearest = candidate;
+      if (result) result.normal = normal;
     }
   }
   const seen = new Set();
@@ -399,14 +431,25 @@ function sceneRange(from, dir, limit, result) {
     candidate = o;
     if (o.kind === 'wreck') {
       const c = contactWith(o.unit, from, dir, d);
-      if (c) accept(c.distance);
+      if (c) accept(c.distance, c.face.normal.clone().transformDirection(c.object.matrixWorld));
+    } else if (o.kind === 'rock') {
+      if (hypot(o.x - from.x, o.z - from.z) > d + o.r * 1.25) return;
+      stoneRayMesh.matrixWorld.copy(o.matrix);
+      sceneryRay.set(from, dir);
+      sceneryRay.far = d;
+      const c = sceneryRay.intersectObject(stoneRayMesh, false)[0];
+      if (c)
+        accept(
+          c.distance,
+          c.face.normal.clone().applyNormalMatrix(new T.Matrix3().getNormalMatrix(o.matrix)),
+        );
     } else if (o.kind === 'rail') {
       if (!seen.has(o.bridge)) {
         seen.add(o.bridge);
         cast(bridgeAsset, o.bridge, 0, 0, 0);
       }
     } else if (o.kind === 'house')
-      cast(houseAsset(o, 0), o.x, ground(o.x, o.z) - 0.84, o.z, atan2(o.s, o.c));
+      cast(houseAsset(o, 0), o.x, terrainHeight(o.x, o.z) - 0.84, o.z, atan2(o.s, o.c));
     else if (o.kind === 'fence') cast(panelAsset, o.x, o.base, o.z, o.end < 0 ? pi : 0);
     else if (o.kind === 'pole') {
       const center = crossing(o.x),
@@ -437,7 +480,7 @@ function sceneRange(from, dir, limit, result) {
   }
   // A box of radius 7 around each sample covers the segment and roof overhang.
   for (let i = 0; i < d + 5; i += 10)
-    nearbySolids(from.x + dir.x * i, from.z + dir.z * i, result ? 10 : 7, visit);
+    nearbySolids(from.x + dir.x * i, from.z + dir.z * i, result ? 10 : 7, visit, true);
   if (result) result.object = nearest;
   return d;
 }

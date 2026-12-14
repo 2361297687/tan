@@ -74,7 +74,7 @@ function resetArmor(u) {
     showDamage(u, id, 0);
   }
 }
-function applyHit(u, id, collisionLoss = 0, notify = true) {
+function applyHit(u, id, collisionLoss = 0, notify = true, localPoint = null) {
   if (!u.hp) return;
   const zone = zones[id],
     before = u.wear[id];
@@ -91,6 +91,17 @@ function applyHit(u, id, collisionLoss = 0, notify = true) {
   u.hp = max(0, u.hp - lost);
   const stage = (u.wear[id] = min(3, before + 1));
   showDamage(u, id, stage);
+  if (localPoint)
+    for (const mesh of u.surfaces) {
+      if (mesh.userData.module === id) {
+        mesh.userData.dents[stage - 1].set(
+          localPoint.x,
+          localPoint.y,
+          localPoint.z,
+          collisionLoss ? 0.82 : 0.38,
+        );
+      }
+    }
   if (!mobility(u)) u.speed = 0;
   if (!u.hp) wreckVehicle(u);
   const state = stage === 3 ? zone.failure : ['', '轻损', '重损'][stage];
@@ -186,9 +197,30 @@ function distance(a, b) {
 }
 function pose(u) {
   const { x, z, angle, body } = u;
-  const slopeX = (ground(x + 2, z) - ground(x - 2, z)) * 0.25;
-  const slopeZ = (ground(x, z + 2) - ground(x, z - 2)) * 0.25;
-  body.position.set(x, ground(x, z), z);
+  // Fit the body to the ground under both tracks. A narrow pit between them
+  // must not pull the entire hull down to the lowest point of the bowl.
+  let height = onDeck(x, z) ? 1.52 : terrainHeight(x, z);
+  let slopeX = (terrainHeight(x + 2, z) - terrainHeight(x - 2, z)) * 0.25;
+  let slopeZ = (terrainHeight(x, z + 2) - terrainHeight(x, z - 2)) * 0.25;
+  if (onDeck(x, z)) slopeX = slopeZ = 0;
+  if (impactTiles.size) {
+    const c = cos(angle),
+      s = sin(angle);
+    let right = 0,
+      rear = 0;
+    for (const w of [-1.57, 1.57])
+      for (const l of [-2.1, 0, 2.1]) {
+        const px = x + w * c - l * s,
+          pz = z + w * s + l * c;
+        const offset = onDeck(px, pz) ? 0 : craterAt(px, pz);
+        height += offset / 6;
+        right += (offset * w) / (6 * 1.57 ** 2);
+        rear += (offset * l) / (4 * 2.1 ** 2);
+      }
+    slopeX += right * c - rear * s;
+    slopeZ += right * s + rear * c;
+  }
+  body.position.set(x, height, z);
   body.rotation.set(-Math.atan(slopeZ), 0, Math.atan(slopeX));
   body.rotateY(-angle);
   if (u.enemy) u.turret.rotation.y = angle - u.bearing;
@@ -199,6 +231,7 @@ function reset() {
   rounds.length = particles.length = 0;
   clearPrints();
   resetFences();
+  resetImpacts();
   resetDestruction();
   wrecks.clear();
   initializeRoutes();
@@ -738,7 +771,8 @@ function advanceRound(r, dt) {
       result = {};
     let d = sceneRange(p, dir, length, result);
     let vehicle = null,
-      zone = null;
+      zone = null,
+      hitNormal = null;
     for (const u of units) {
       if (!u.hp || u.enemy === r.u.enemy) continue;
       const contact = contactWith(u, p, dir, d);
@@ -746,10 +780,11 @@ function advanceRound(r, dt) {
         d = contact.distance;
         vehicle = u;
         zone = contact.object.userData.module;
+        hitNormal = contact.face.normal.clone().transformDirection(contact.object.matrixWorld);
       }
     }
     function below(t) {
-      return p.y + dir.y * t <= ground(p.x + t * dir.x, p.z + t * dir.z);
+      return p.y + dir.y * t <= max(-0.55, ground(p.x + t * dir.x, p.z + t * dir.z));
     }
     const land = below(d);
     if (land) {
@@ -769,7 +804,7 @@ function advanceRound(r, dt) {
       continue;
     }
     if (!land) {
-      if (vehicle) applyHit(vehicle, zone);
+      if (vehicle) applyHit(vehicle, zone, 0, true, vehicle.modules[zone].worldToLocal(p.clone()));
       else {
         const o = result.object;
         if (o.kind === 'house') damageHouse(o, p);
@@ -782,7 +817,9 @@ function advanceRound(r, dt) {
         }
       }
     }
-    explode(p, vehicle && !vehicle.hp);
+    const surface = land ? null : vehicle ? { kind: 'vehicle' } : result.object;
+    projectileBurst(p, dir, surface, hitNormal || result.normal);
+    if (vehicle && !land && !vehicle.hp) explode(p, true);
     return true;
   }
   if (r.trail) {
@@ -795,8 +832,13 @@ function advanceRound(r, dt) {
 function effects(dt) {
   advanceTrees(dt);
   updateForest(camera.position);
-  advanceDebris(dt);
   for (const u of units) smoke(u, dt);
+  advanceVisuals(dt);
+  advanceShots(dt);
+}
+function advanceVisuals(dt) {
+  advanceDebris(dt);
+  updateSparks(dt);
   for (let i = particles.length - 1; i >= 0; i--) {
     const e = particles[i];
     e.age += dt;
@@ -806,10 +848,13 @@ function effects(dt) {
       particles.splice(i, 1);
       continue;
     }
+    if (e.dust) e.velocity.multiplyScalar(Math.exp(-0.94 * dt));
     e.m.position.addScaledVector(e.velocity, dt);
     e.m.scale.setScalar(e.size * (0.46 + t));
-    e.m.material.opacity = e.opacity * (1 - t);
+    e.m.material.opacity = e.opacity * (1 - t) * (e.dust ? smooth(0, 0.085, t) : 1);
   }
+}
+function advanceShots(dt) {
   for (let i = rounds.length - 1; i >= 0; i--) {
     const r = rounds[i];
     if (!advanceRound(r, dt)) {
@@ -1070,6 +1115,17 @@ function loop(now) {
     dt = clamp(interval, 0, 0.1);
   last = now;
   adjustQuality(interval);
+  if (mode === 'victory' || mode === 'defeat') {
+    if (particles.length || debris.length || sparks.length || movingTrees.size || falling.size) {
+      advanceVisuals(dt);
+      advanceTrees(dt);
+      advanceFences(dt);
+      updateForest(camera.position);
+      flash.intensity *= Math.exp(-24 * dt);
+      renderer.render(scene, camera);
+    }
+    return;
+  }
   if (mode !== 'play' || (!active && !dirty && !queue.length)) return;
   dirty = false;
   if (active) clock += dt;

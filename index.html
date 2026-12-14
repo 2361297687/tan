@@ -838,10 +838,13 @@ const earth = new T.MeshPhongMaterial({
   specular: 0x302c27,
 });
 earth.onBeforeCompile = (shader) => {
+  shader.vertexShader =
+    'attribute float cut; varying float vCut;\n' +
+    shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vCut=cut;');
   shader.uniforms.dirt = { value: soil };
   shader.uniforms.relief = { value: grit };
   shader.fragmentShader =
-    'uniform sampler2D dirt, relief;\n' +
+    'varying float vCut; uniform sampler2D dirt, relief;\n' +
     shader.fragmentShader
       .replace(
         '#include <map_fragment>',
@@ -862,7 +865,10 @@ earth.onBeforeCompile = (shader) => {
      vec3 gravel=mix(dirtColor,pebbles,.74)*(.52+broad.r*.98);
      gravel*=1.-rut*(.27+.24*grooves);
      gravel=mix(gravel,meadow,.58*smoothstep(.15,.38,turf.g)*(1.-smoothstep(.15,.95,across)));
-     diffuseColor.rgb*=mix(meadow,gravel,road)*vColor.g;
+     float scorched=smoothstep(.005,.12,abs(vCut)+.018*(pebbles.r-.32));
+     vec3 exposed=pebbles*vec3(.57,.39,.25)*(.53+gritNormal.r*.24);
+     exposed*=mix(.32,1.38,smoothstep(-.58,.18,vCut));
+     diffuseColor.rgb*=mix(mix(meadow,gravel,road)*vColor.g,exposed,scorched);
    `,
       )
       .replace('#include <color_fragment>', '')
@@ -1134,13 +1140,15 @@ const soft = radial();
 function vehicleFinish(mesh, id) {
   const m = mesh.material;
   const belt = mesh.parent.userData.phase;
+  const dents = (mesh.userData.dents = Array.from({ length: 3 }, () => new T.Vector4(0, 0, 0, 0)));
   m.customProgramCacheKey = () => (belt ? 'worn-belt' : 'worn-vehicle');
   m.specular.setHex(0x484942);
   m.shininess = 24;
   m.onBeforeCompile = (shader) => {
+    shader.uniforms.dents = { value: dents };
     shader.uniforms.dustMap = { value: soil };
     shader.uniforms.baseHeight = { value: id === 'turret' ? 1.72 : id === 'gun' ? 2.2 : 0 };
-    const vary = 'varying vec4 vBorder; varying vec3 vSurface;\n';
+    const vary = 'varying vec4 vBorder; varying vec3 vSurface, vLocal;\n';
     shader.vertexShader =
       vary +
       'attribute vec4 border;\n' +
@@ -1148,6 +1156,7 @@ function vehicleFinish(mesh, id) {
         '#include <begin_vertex>',
         `
       #include <begin_vertex>
+      vLocal=position;
       vBorder=border;
       vSurface=vec3(uv,position.y);
     `,
@@ -1169,7 +1178,7 @@ function vehicleFinish(mesh, id) {
     }
     shader.fragmentShader =
       vary +
-      'uniform sampler2D dustMap; uniform float baseHeight;\n' +
+      'uniform sampler2D dustMap; uniform float baseHeight; uniform vec4 dents[3];\n' +
       shader.fragmentShader
         .replace(
           '#include <color_fragment>',
@@ -1190,6 +1199,16 @@ function vehicleFinish(mesh, id) {
         float tail=step(.68,vColor.r)*(1.-step(.04,vColor.g));
         diffuseColor.rgb=mix(finish,vec3(.32,.29,.23)*diffuse,wear*.52);
         diffuseColor.rgb=mix(diffuseColor.rgb,grit*vec3(.51,.43,.37)*diffuse,mud*.43);
+        for(int i=0;i<3;i++){
+          if(dents[i].w>0.){
+            vec3 delta=vLocal-dents[i].xyz;
+            float d=length(delta*vec3(.87,1.38,.87))/dents[i].w+.49*(grit.r-.28);
+            float scrape=smoothstep(.36,.65,d)*(1.-smoothstep(.70,1.13,d));
+            float bare=smoothstep(.2,.43,streak+.43*grit.g);
+            diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.36,.33,.27),scrape*bare*.83);
+            diffuseColor.rgb=mix(vec3(.019,.015,.013),diffuseColor.rgb,smoothstep(.19,.57,d));
+          }
+        }
       `,
         )
         .replace(
@@ -1575,6 +1594,7 @@ function tank(enemy) {
 function showDamage(u, id, stage) {
   for (const mesh of u.surfaces) {
     if (mesh.userData.module !== id) continue;
+    if (!stage) for (const dent of mesh.userData.dents) dent.w = 0;
     mesh.material.color.setHex([0xffffff, 0xbf9675, 0x775247, 0x443332][stage]);
     mesh.material.emissive.setHex([0, 0x130700, 0x260a02, 0x100300][stage]);
   }
@@ -1665,6 +1685,7 @@ function updateTreads(u) {
       const t = (i + 0.5) / count;
       const px = last.x + (x - last.x) * t,
         pz = last.z + (z - last.z) * t;
+      if (impactTiles.size && abs(craterAt(px, pz)) > 0.018) continue;
       dummy.position.set(px, ground(px, pz) + 0.036, pz);
       dummy.rotation.set(
         -Math.atan(ground(px, pz + 0.5) - ground(px, pz - 0.5)),
@@ -1685,6 +1706,397 @@ function updateTreads(u) {
   u.previousX = u.x;
   u.previousZ = u.z;
   u.previousAngle = u.angle;
+}
+
+</script>
+<script>
+'use strict';
+
+// Store each disturbance in every touched terrain tile. The base elevation stays
+// immutable, so destroying the road surface never moves a building or boulder.
+const impactTiles = new Map(),
+  craterRadius = 3.25;
+function onDeck(x, z) {
+  return abs(z) <= 28 && abs(x - crossing(x)) < 7.5;
+}
+function craterAt(x, z, marks = impactTiles.get(tileKey(tileIndex(x), tileIndex(z)))) {
+  if (!marks) return 0;
+  let offset = 0;
+  for (const mark of marks) {
+    const dx = x - mark.x,
+      dz = z - mark.z;
+    if (abs(dx) > craterRadius || abs(dz) > craterRadius) continue;
+    const rough = sin(4.2 * x + 1.7 * z) * cos(4.6 * z - 2.5 * x);
+    const r = hypot(dx, dz) * (1 + 0.055 * rough);
+    const bowl = 1 - smooth(0.1, 2.23, r);
+    const lip = smooth(1.47, 2.12, r) * (1 - smooth(2.12, 3.04, r));
+    offset += lip * (0.19 + 0.07 * rough) - bowl * mark.depth;
+  }
+  return clamp(offset, -1.15, 0.32);
+}
+function surfaceHeight(x, z) {
+  return terrainHeight(x, z) + (impactTiles.size ? craterAt(x, z) : 0);
+}
+// Densify only the grid lines near a crater. All resolutions share tile borders.
+function terrainAxis(center, steps, marks, axis, level) {
+  const start = center - tileSize / 2;
+  const axisPoints = Array.from({ length: steps + 1 }, (_, i) => start + i * (tileSize / steps));
+  if (!marks) return axisPoints;
+  const points = new Set(axisPoints),
+    interval = [0.25, 0.5, 1][level];
+  for (const m of marks) {
+    const lo = max(start, Math.floor(m[axis] - craterRadius));
+    const hi = min(start + tileSize, Math.ceil(m[axis] + craterRadius));
+    for (let x = lo; x <= hi; x += interval) points.add(x);
+  }
+  return [...points].sort((a, b) => a - b);
+}
+function excavate(p) {
+  if (onDeck(p.x, p.z) || terrainHeight(p.x, p.z) <= -0.55) return;
+  // Coalesce repeated strikes at the same spot, including across tile seams.
+  const old = impactTiles
+    .get(tileKey(tileIndex(p.x), tileIndex(p.z)))
+    ?.find((m) => hypot(m.x - p.x, m.z - p.z) < 0.46);
+  if (old && old.depth >= 1.15) return;
+  const mark = old || { x: p.x, z: p.z, depth: 0.72 };
+  if (old) mark.depth = min(1.15, old.depth + 0.32);
+  const { x, z } = mark;
+  const touched = [];
+  for (let i = tileIndex(x - craterRadius); i <= tileIndex(x + craterRadius); i++)
+    for (let j = tileIndex(z - craterRadius); j <= tileIndex(z + craterRadius); j++) {
+      const key = tileKey(i, j);
+      if (!impactTiles.has(key)) impactTiles.set(key, []);
+      const marks = impactTiles.get(key);
+      if (!old) marks.push(mark);
+      touched.push(key);
+    }
+  for (const key of touched) tiles.get(key)?.refreshLand();
+  // Existing track stamps would otherwise bridge the hollow in mid-air.
+  for (let i = 0; i < prints.count; i++) {
+    const data = prints.instanceMatrix.array;
+    if (hypot(data[i * 16 + 12] - p.x, data[i * 16 + 14] - p.z) < craterRadius + 0.6) {
+      data[i * 16 + 13] = -100;
+      prints.instanceMatrix.needsUpdate = true;
+    }
+  }
+}
+function clearCraters() {
+  const keys = [...impactTiles.keys()];
+  impactTiles.clear();
+  for (const key of keys) tiles.get(key)?.refreshLand();
+}
+
+// Project the chipped ring and fractures onto the boulder's real facets.
+const stoneScars = [];
+function fractureTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 512;
+  const ctx = canvas.getContext('2d'),
+    roll = sequence(93, 71);
+  ctx.translate(256, 256);
+  const shadow = ctx.createRadialGradient(0, 0, 24, 0, 0, 204);
+  shadow.addColorStop(0, '#160f09');
+  shadow.addColorStop(0.38, '#2b241dd1');
+  shadow.addColorStop(1, '#3c352700');
+  ctx.fillStyle = shadow;
+  ctx.fillRect(-210, -210, 420, 420);
+  for (let i = 0; i < 15; i++) {
+    const angle = (2 * pi * i) / 15 + roll(-0.14, 0.14),
+      length = roll(118, 236);
+    ctx.save();
+    ctx.rotate(angle);
+    let x = 20,
+      y = 0;
+    for (let j = 1; j <= 7; j++) {
+      const nx = (j * length) / 7,
+        ny = y + roll(-17, 17);
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(nx, ny);
+      if (j === 4) {
+        ctx.moveTo(nx, ny);
+        ctx.lineTo(nx + 15, ny - 26);
+        ctx.lineTo(nx + 32, ny - 36);
+      }
+      ctx.lineWidth = 10 - j * 1.17;
+      ctx.strokeStyle = '#201c18dc';
+      ctx.stroke();
+      x = nx;
+      y = ny;
+    }
+    ctx.restore();
+  }
+  // A broken rim with separately shaded facets, darker along the overhang.
+  const edges = Array.from({ length: 43 }, (_, i) => {
+    const a = (2 * pi * i) / 43,
+      radius = roll(66, 94) + 11 * sin(a * 3) + 9 * cos(a * 5);
+    const point = (r, offset = 0) => [cos(a) * r, sin(a) * r + offset];
+    return [
+      point(radius * roll(1.02, 1.47)),
+      point(radius),
+      point(radius * roll(0.58, 0.81), -6),
+      point(radius * 0.45, -11),
+    ];
+  });
+  function polygon(points, fill) {
+    ctx.beginPath();
+    for (const p of points) ctx.lineTo(...p);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+  polygon(
+    edges.map((e) => e[1]),
+    '#211c17',
+  );
+  for (const [i, left] of edges.entries()) {
+    const right = edges[(i + 1) % edges.length];
+    const light = left[1][1] * 0.39;
+    for (let j = 0; j < 3; j++) {
+      const grey = Math.round([116, 145, 65][j] + light + roll(-40, 34));
+      const alpha = j === 0 ? roll(0.08, 0.49) : roll(0.73, 0.99);
+      const shade = 'rgba(' + grey + ',' + (grey - 5) + ',' + (grey - 14) + ',' + alpha + ')';
+      polygon([left[j], right[j], right[j + 1], left[j + 1]], shade);
+    }
+  }
+  for (let i = 0; i < 1050; i++) {
+    const a = roll(0, 2 * pi),
+      d = roll(24, 178),
+      n = roll(0.5, 5.2);
+    ctx.fillStyle = i % 3 ? '#ddd2bf64' : '#14120fa1';
+    ctx.fillRect(cos(a) * d, sin(a) * d, n, n * 0.72);
+  }
+  const tex = new T.CanvasTexture(canvas);
+  tex.colorSpace = T.SRGBColorSpace;
+  return tex;
+}
+let scarMaterial;
+function scarStone(o, point, normal) {
+  scarMaterial ??= new T.MeshBasicMaterial({
+    map: fractureTexture(),
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const geo = rocks[0].clone().applyMatrix4(o.matrix);
+  const { position, uv } = geo.attributes,
+    p = new V(),
+    a = new V(),
+    b = new V(),
+    c = new V();
+  const right = new V().crossVectors(abs(normal.y) > 0.91 ? new V(1, 0, 0) : upAxis, normal).normalize();
+  const vertical = new V().crossVectors(normal, right);
+  const size = min(1.98, o.r * 1.65);
+  const triangles = [];
+  for (let i = 0; i < position.count; i += 3) {
+    a.fromBufferAttribute(position, i);
+    b.fromBufferAttribute(position, i + 1);
+    c.fromBufferAttribute(position, i + 2);
+    if (T.Triangle.getNormal(a, b, c, p).dot(normal) < 0.28) continue;
+    triangles.push(i, i + 1, i + 2);
+    for (let j = i; j < i + 3; j++) {
+      p.fromBufferAttribute(position, j).sub(point);
+      uv.setXY(j, 0.5 + p.dot(right) / size, 0.5 + p.dot(vertical) / size);
+    }
+  }
+  geo.setIndex(triangles);
+  const m = new T.Mesh(geo, scarMaterial);
+  scene.add(m);
+  stoneScars.push(m);
+  if (stoneScars.length > 64) dropScar(stoneScars.shift());
+}
+function dropScar(m) {
+  scene.remove(m);
+  m.geometry.dispose();
+}
+
+// Each glowing streak follows a moving point. Short, hot cores and softer halos
+// share the same trajectory, so sparks remain three-dimensional when orbiting.
+const sparks = [],
+  sparkLimit = 460;
+function sparkLayer() {
+  const mesh = new T.InstancedMesh(
+    new T.CylinderGeometry(0.95, 0.15, 1, 5),
+    new T.MeshBasicMaterial({ transparent: true, blending: T.AdditiveBlending, depthWrite: false }),
+    sparkLimit,
+  );
+  mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
+  mesh.frustumCulled = false;
+  mesh.count = 0;
+  scene.add(mesh);
+  return mesh;
+}
+const sparkCores = sparkLayer(),
+  sparkHalos = sparkLayer();
+const hitGlow = new T.PointLight(0xffb255, 0, 7);
+scene.add(hitGlow);
+function burstSparks(point, n, count, power) {
+  const tangent = new V().crossVectors(abs(n.y) > 0.9 ? new V(1, 0, 0) : upAxis, n).normalize(),
+    vertical = new V().crossVectors(n, tangent);
+  for (let j = 0; j < count && sparks.length < sparkLimit; j++) {
+    const a = rand(0, 2 * pi),
+      spread = rand(0.45, 1.45);
+    const v = n
+      .clone()
+      .multiplyScalar(rand(0.13, 1.15))
+      .addScaledVector(tangent, cos(a) * spread)
+      .addScaledVector(vertical, sin(a) * spread)
+      .normalize()
+      .multiplyScalar(power * rand(0.34, 1.17));
+    v.y += rand(0.4, 3.2);
+    sparks.push({
+      point: point.clone().addScaledVector(n, 0.08),
+      v,
+      age: 0,
+      life: rand(0.39, 1.33),
+      size: rand(0.014, 0.035),
+      phase: rand(0, 6),
+      bounce: 0,
+    });
+  }
+  hitGlow.position.copy(point).addScaledVector(n, 0.51);
+  hitGlow.intensity = power * 8;
+}
+const sparkDummy = new T.Object3D(),
+  sparkColor = new T.Color(),
+  sparkAxis = new V();
+function updateSparks(dt) {
+  hitGlow.intensity *= Math.exp(-13 * dt);
+  let k = 0;
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const f = sparks[i],
+      p = f.point,
+      v = f.v;
+    f.age += dt;
+    const t = f.age / f.life;
+    if (t >= 1) {
+      sparks[i] = sparks[sparks.length - 1];
+      sparks.pop();
+      continue;
+    }
+    v.y -= 15 * dt;
+    v.multiplyScalar(Math.exp(-1.63 * dt));
+    p.addScaledVector(v, dt);
+    const floor = ground(p.x, p.z) + 0.045;
+    if (p.y < floor && v.y < 0) {
+      p.y = floor;
+      v.y *= -0.46;
+      v.x *= 0.62;
+      v.z *= 0.62;
+      f.bounce++;
+    }
+    const speed = v.length();
+    const width = f.size * (1 - 0.68 * t);
+    const length = max(0.036, speed * (0.035 + 0.018 * (1 - t)));
+    sparkDummy.position.copy(p);
+    sparkDummy.quaternion.setFromUnitVectors(upAxis, sparkAxis.copy(v).normalize());
+    const light = (1 - t) ** 1.45 * (0.92 + 0.08 * sin(f.phase + f.age * 23));
+    sparkColor.setRGB(3.2, 1.8 * (1 - t), 0.72 * (1 - t) ** 3).multiplyScalar(light);
+    for (const layer of [sparkCores, sparkHalos]) {
+      const r = layer === sparkCores ? width : width * 3.1;
+      sparkDummy.scale.set(r, length, r);
+      sparkDummy.updateMatrix();
+      layer.setMatrixAt(k, sparkDummy.matrix);
+      layer.setColorAt(k, sparkColor);
+      sparkColor.multiplyScalar(0.13);
+    }
+    k++;
+  }
+  for (const layer of [sparkCores, sparkHalos]) {
+    layer.count = k;
+    if (k) layer.instanceMatrix.needsUpdate = layer.instanceColor.needsUpdate = true;
+  }
+}
+
+const chipGeometry = new T.IcosahedronGeometry(1, 0);
+function ejectChips(p, normal, count, material, energy) {
+  const metal = material === 'metal';
+  const colors = metal
+    ? [0x535442, 0x99968b, 0x3d3832, 0x827258]
+    : material === 'rock'
+      ? [0x695f54, 0xaaa08b, 0x817b70, 0xcfc7b8]
+      : [0x563c26, 0x825c38, 0x9d8158, 0x51402f];
+  for (let i = 0; i < count; i++) {
+    const chip = fragment(p, colors[i % 4]);
+    if (!chip) break;
+    const size = rand(0.035, 0.14);
+    chip.m.geometry = metal ? cube : chipGeometry;
+    chip.m.scale.set(size * rand(0.65, 1.55), metal ? 0.018 : size * 0.65, size * (metal ? 2 : 0.92));
+    chip.m.rotation.set(rand(0, pi), rand(0, pi), rand(0, pi));
+    chip.spin *= 2.4;
+    chip.velocity
+      .set(rand(-1, 1), rand(0.18, 1.45), rand(-1, 1))
+      .addScaledVector(normal, rand(0.25, 1.1))
+      .multiplyScalar(energy * rand(0.43, 1.1));
+    chip.m.castShadow = false;
+  }
+}
+function dustCloud(point, color, count, scale) {
+  for (let i = 0; i < count; i++) {
+    const a = i * 2.4,
+      r = rand(0.05, 0.83) * scale;
+    const p = point.clone().add(new V(r * cos(a), rand(0.05, 0.34), r * sin(a)));
+    puff(p, color, scale * rand(1.4, 2.52), rand(1.14, 2.68), rand(0.35, 0.69));
+    const e = particles[particles.length - 1];
+    e.velocity.set(1.3 * cos(a), rand(0.5, 2.1), 1.3 * sin(a));
+    e.dust = true;
+  }
+}
+function contactBurst(u, hit, speed, p) {
+  const normal = new V(hit.nx, 0.18, hit.nz).normalize();
+  const floor = new V(p.x, ground(p.x, p.z) + 0.18, p.z);
+  const heavy = speed >= 4;
+  const steel = ['rail', 'wreck', 'vehicle'].includes(hit.kind);
+  const hard = steel || ['house', 'rock', 'pole'].includes(hit.kind);
+  dustCloud(floor, 0xc1a781, heavy ? 5 : 2, heavy ? 1.37 : 0.68);
+  ejectChips(floor, normal, heavy ? 10 : 4, 'dirt', heavy ? 4 : 2.4);
+  if (hard && heavy) {
+    ejectChips(p, normal, 8, 'metal', 4.6);
+    if (!steel) ejectChips(p, normal, 6, 'rock', 3.86);
+    burstSparks(p, normal, steel ? 38 : 16, steel ? 8 : 6);
+  }
+  if (u === player || hit.other === player) ride += min(0.04, speed * 0.003);
+}
+function projectileBurst(p, dir, object, normal) {
+  const kind = object?.kind;
+  const n = normal || dir.clone().negate();
+  if (!kind) {
+    if (onDeck(p.x, p.z)) {
+      burstSparks(p, upAxis, 36, 9);
+      ejectChips(p, upAxis, 12, 'rock', 4);
+      dustCloud(p, 0x96877b, 5, 1.45);
+    } else if (terrainHeight(p.x, p.z) <= -0.55) {
+      dustCloud(p, 0xc1e8ea, 9, 1.92);
+    } else {
+      excavate(p);
+      ejectChips(p, upAxis, 32, 'dirt', 5.1);
+      dustCloud(p, 0xa48761, 10, 2.32);
+      puff(p, 0xffb356, 2.72, 0.16, 0.82, true);
+    }
+  } else if (kind === 'rock') {
+    scarStone(object, p, n);
+    ejectChips(p, n, 27, 'rock', 5.4);
+    dustCloud(p, 0xb1a899, 7, 1.45);
+    burstSparks(p, n, 11, 6);
+  } else if (['vehicle', 'wreck', 'rail'].includes(kind)) {
+    burstSparks(p, n, 78, 12.4);
+    ejectChips(p, n, 17, 'metal', 5.6);
+    puff(p, 0xffce71, 3.65, 0.18, 0.96, true);
+    puff(p, 0xff7123, 2.35, 0.36, 0.85, true);
+    dustCloud(p, 0x504c46, 5, 1.13);
+  } else {
+    dustCloud(p, kind === 'house' ? 0xb5a491 : 0x94724f, 4, 1.18);
+    puff(p, 0xffac4e, 1.87, 0.21, 0.82, true);
+    if (kind !== 'house') fragments(p, 11, 0x745137, 1.35);
+  }
+  boom(0.47);
+}
+function resetImpacts() {
+  clearCraters();
+  for (const m of stoneScars) dropScar(m);
+  stoneScars.length = sparks.length = sparkCores.count = sparkHalos.count = hitGlow.intensity = 0;
 }
 
 </script>
@@ -1725,7 +2137,7 @@ function terrainHeight(x, z) {
   );
 }
 function ground(x, z) {
-  return abs(z) <= 28 && abs(x - crossing(x)) < 7.5 ? 1.52 : terrainHeight(x, z);
+  return onDeck(x, z) ? 1.52 : surfaceHeight(x, z);
 }
 function outOfBounds(x, z) {
   return max(abs(x), abs(z)) > extent;
@@ -2210,7 +2622,38 @@ water.onBeforeCompile = (s) => {
 };
 const waterPlane = new T.PlaneGeometry(tileSize, tileSize).rotateX(-pi / 2);
 const rocks = [new T.DodecahedronGeometry(1, 1), new T.DodecahedronGeometry(1)];
-const rockMat = new T.MeshLambertMaterial({ color: 0x746f64 });
+const rockMat = new T.MeshLambertMaterial({ color: 0x989282 });
+rockMat.onBeforeCompile = (shader) => {
+  shader.uniforms.mineral = { value: grit };
+  shader.uniforms.stain = { value: soil };
+  shader.vertexShader =
+    'varying vec3 vStone;\n' +
+    shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      `
+    #include <begin_vertex>
+    vStone=(instanceMatrix*vec4(position,1.)).xyz;`,
+    );
+  shader.fragmentShader =
+    'varying vec3 vStone; uniform sampler2D mineral,stain;\n' +
+    shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `
+    #include <color_fragment>
+    vec3 weights=abs(normalize(cross(dFdx(vStone),dFdy(vStone))));
+    weights=pow(weights,vec3(4.));
+    weights/=dot(weights,vec3(1.));
+    vec2 uvStone=vStone.xy+vec2(.47,.69)*vStone.z;
+    vec3 grains=texture2D(mineral,vStone.xy*.49).rgb*weights.z
+               +texture2D(mineral,vStone.xz*.49).rgb*weights.y
+               +texture2D(mineral,vStone.yz*.49).rgb*weights.x;
+    float mottle=texture2D(stain,vStone.zy*.22+vStone.x*.11).r;
+    float vein=texture2D(mineral,uvStone*vec2(.08,.78)+grains.gb*.034).r;
+    float bands=smoothstep(.45,.61,vein);
+    diffuseColor.rgb*=mix(vec3(.67,.71,.76),vec3(1.36,1.29,1.21),bands);
+    diffuseColor.rgb*=clamp(.70+1.1*mottle+1.85*(grains.r-.5),.45,1.72);`,
+    );
+};
 const shadeMat = new T.MeshBasicMaterial({
   map: soft,
   color: 0x251d14,
@@ -2223,17 +2666,24 @@ const shadePlane = new T.PlaneGeometry(1, 1).rotateX(-pi / 2);
 // Add a short skirt to hide seams between adjacent terrain resolutions.
 function terrainMesh(cx, cz, level) {
   const steps = [50, 25, 10][level],
-    stride = steps + 1;
+    marks = impactTiles.get(tileKey(tileIndex(cx), tileIndex(cz))),
+    xs = terrainAxis(cx, steps, marks, 'x', level),
+    zs = terrainAxis(cz, steps, marks, 'z', level),
+    stride = xs.length,
+    rows = zs.length;
   const coords = [],
     colors = [],
     uv = [],
-    faces = [];
-  for (let j = 0; j <= steps; j++)
-    for (let i = 0; i <= steps; i++) {
-      const x = cx + tileSize * (i / steps - 0.5),
-        z = cz + tileSize * (j / steps - 0.5);
-      const y = terrainHeight(x, z),
+    faces = [],
+    cuts = [];
+  for (let j = 0; j < rows; j++)
+    for (let i = 0; i < stride; i++) {
+      const x = xs[i],
+        z = zs[j],
+        cut = marks ? craterAt(x, z, marks) : 0;
+      const y = terrainHeight(x, z) + cut,
         road = roadDistance(x, z);
+      cuts.push(cut);
       coords.push(x, y, z);
       uv.push(x * 0.1, z * 0.1);
       colors.push(
@@ -2246,15 +2696,16 @@ function terrainMesh(cx, cz, level) {
     }
   const landFaceCount = faces.length;
   const rim = [];
-  for (let i = 0; i < steps; i++) rim.push(i);
-  for (let i = 0; i < steps; i++) rim.push(steps + i * stride);
-  for (let i = 0; i < steps; i++) rim.push(stride * stride - 1 - i);
-  for (let i = 0; i < steps; i++) rim.push((steps - i) * stride);
+  for (let i = 0; i < stride - 1; i++) rim.push(i);
+  for (let i = 0; i < rows - 1; i++) rim.push(stride - 1 + i * stride);
+  for (let i = 0; i < stride - 1; i++) rim.push(stride * rows - 1 - i);
+  for (let i = 0; i < rows - 1; i++) rim.push((rows - 1 - i) * stride);
   const low = coords.length / 3;
   for (const [i, k] of rim.entries()) {
     coords.push(coords[k * 3], coords[k * 3 + 1] - 4, coords[k * 3 + 2]);
     colors.push(...colors.slice(3 * k, 3 * k + 3));
     uv.push(uv[2 * k], uv[2 * k + 1]);
+    cuts.push(cuts[k]);
     const next = (i + 1) % rim.length;
     faces.push(k, rim[next], low + i, rim[next], low + next, low + i);
   }
@@ -2264,6 +2715,7 @@ function terrainMesh(cx, cz, level) {
     ['position', coords, 3],
     ['color', colors, 3],
     ['uv', uv, 2],
+    ['cut', cuts, 1],
   ])
     geo.setAttribute(key, new T.Float32BufferAttribute(data, size));
   geo.computeVertexNormals();
@@ -2273,9 +2725,9 @@ function terrainMesh(cx, cz, level) {
     const x = coords[k * 3],
       z = coords[k * 3 + 2];
     const n = new V(
-      terrainHeight(x - 1, z) - terrainHeight(x + 1, z),
-      2,
-      terrainHeight(x, z - 1) - terrainHeight(x, z + 1),
+      surfaceHeight(x - 0.25, z) - surfaceHeight(x + 0.25, z),
+      0.5,
+      surfaceHeight(x, z - 0.25) - surfaceHeight(x, z + 0.25),
     ).normalize();
     for (const index of [k, low + i]) geo.attributes.normal.setXYZ(index, n.x, n.y, n.z);
   }
@@ -2326,29 +2778,13 @@ function loadTile(ix, iz, level) {
       }
   const shades = [],
     stones = [];
-  if (!level && abs(cz) <= 100) {
-    const shoreRoll = sequence(ix + 13, iz + 61);
-    for (let i = 0; i < 125; i++) {
-      const px = cx + shoreRoll(-50, 50),
-        pz = river(px) + (i % 2 ? 1 : -1) * shoreRoll(18.5, 24.5);
-      if (tileIndex(pz) !== iz || abs(px - crossing(px)) < 9) continue;
-      const r = shoreRoll(0.13, 0.85);
-      dummy.position.set(px, terrainHeight(px, pz), pz);
-      dummy.rotation.set(0, shoreRoll(0, pi), 0.2);
-      dummy.scale.set(1.5 * r, 0.82 * r, r);
-      dummy.updateMatrix();
-      stones.push([dummy.matrix.clone()]);
-    }
-  }
+  const shore = shoreStones.get(tileKey(ix, iz));
+  if (shore) batch(g, rocks[level ? 1 : 0], rockMat, shore, !level);
   for (const o of nearby(cx, cz)) {
     const { x, z, r, kind } = o,
-      y = ground(x, z);
+      y = terrainHeight(x, z);
     if (kind === 'rock') {
-      dummy.position.set(x, y - 0.22, z);
-      dummy.scale.set(r * 1.18, r * 0.91, r);
-      dummy.rotation.set(0.17, o.angle, 0.14);
-      dummy.updateMatrix();
-      stones.push([dummy.matrix.clone()]);
+      stones.push([o.matrix]);
     } else {
       const root = group(g, x, y - 0.84, z);
       root.rotation.y = o.angle;
@@ -2368,10 +2804,11 @@ function loadTile(ix, iz, level) {
       shades.push([dummy.matrix.clone()]);
     }
   }
-  batch(g, rocks[level ? 1 : 0], rockMat, stones, !level);
+  batch(g, rocks[0], rockMat, stones, !level);
   renderForest(g, ix, iz, level, shades);
   batch(g, shadePlane, shadeMat, shades, false);
   const grassClumps = [];
+  let blades;
   if (!level) {
     for (let i = 0; i < 1500; i++) {
       const x = cx + randLocal(-50, 50),
@@ -2382,7 +2819,7 @@ function loadTile(ix, iz, level) {
       place(
         grassClumps,
         x,
-        ground(x, z) - 0.055,
+        terrainHeight(x, z) - 0.055,
         z,
         h * 2,
         h,
@@ -2390,11 +2827,32 @@ function loadTile(ix, iz, level) {
         new T.Color(light * 0.8, light, light * 0.81),
       );
     }
-    batch(g, plane, meadow, grassClumps, false);
+    blades = batch(g, plane, meadow, grassClumps, false);
   }
+  function clearGrass() {
+    if (!blades) return;
+    let n = 0;
+    for (const [matrix, color] of grassClumps) {
+      const e = matrix.elements;
+      if (abs(craterAt(e[12], e[14])) > 0.015) continue;
+      blades.setMatrixAt(n, matrix);
+      blades.setColorAt(n++, color);
+    }
+    blades.count = n;
+    blades.instanceMatrix.needsUpdate = blades.instanceColor.needsUpdate = true;
+    blades.boundingSphere = null;
+  }
+  if (impactTiles.has(tileKey(ix, iz))) clearGrass();
   scene.add(g);
   return {
     level,
+    land,
+    refreshLand() {
+      const next = terrainMesh(cx, cz, level);
+      land.geometry.dispose();
+      land.geometry = next.geometry;
+      clearGrass();
+    },
     sprays: g.userData.sprays,
     dispose() {
       scene.remove(g);
@@ -2639,9 +3097,37 @@ function register(o) {
       blocks.get(key).push(o);
     }
 }
+const shoreStones = new Map();
+for (let ix = -10; ix <= 10; ix++)
+  for (let iz = -1; iz <= 1; iz++) {
+    const stones = [],
+      cx = tileSize * ix;
+    const shoreRoll = sequence(ix + 13, iz + 61);
+    for (let i = 0; i < 125; i++) {
+      const px = cx + shoreRoll(-50, 50),
+        pz = river(px) + (i % 2 ? 1 : -1) * shoreRoll(18.5, 24.5);
+      if (tileIndex(pz) !== iz || abs(px - crossing(px)) < 9) continue;
+      const r = shoreRoll(0.13, 0.85);
+      const y = terrainHeight(px, pz);
+      dummy.position.set(px, y, pz);
+      dummy.rotation.set(0, shoreRoll(0, pi), 0.2);
+      dummy.scale.set(1.5 * r, 0.82 * r, r);
+      dummy.updateMatrix();
+      const matrix = dummy.matrix.clone();
+      stones.push([matrix]);
+      register({ kind: 'rock', x: px, z: pz, r: r * 1.26, h: y + r * 0.88, matrix, loose: r < 0.68 });
+    }
+    if (stones.length) shoreStones.set(tileKey(ix, iz), stones);
+  }
 for (const o of obstacles) {
-  if (o.kind === 'rock') register({ ...o, r: o.r * 1.06 });
-  else {
+  if (o.kind === 'rock') {
+    dummy.position.set(o.x, terrainHeight(o.x, o.z) - 0.22, o.z);
+    dummy.rotation.set(0.17, o.angle, 0.14);
+    dummy.scale.set(o.r * 1.18, o.r * 0.91, o.r);
+    dummy.updateMatrix();
+    o.matrix = dummy.matrix.clone();
+    register({ ...o, r: o.r * 1.06 });
+  } else {
     o.collider = {
       ...footprint(o.x, o.z, -o.angle, 5.1, 3.62, 'house'),
       h: o.h,
@@ -2744,12 +3230,13 @@ for (const x of bridgeXs) {
       register({ kind: 'pole', x: x + end * 11, z: z * end, r: 0.14, h: 10.2 });
 }
 const wrecks = new Set();
-function nearbySolids(x, z, r, visit) {
+function nearbySolids(x, z, r, visit, includeLoose = false) {
   for (const o of wrecks) if (abs(o.x - x) < r + o.r && abs(o.z - z) < r + o.r && visit(o)) return true;
   for (let i = blockAt(x - r); i <= blockAt(x + r); i++)
     for (let j = blockAt(z - r); j <= blockAt(z + r); j++) {
       const bucket = blocks.get(blockId(i, j));
-      if (bucket) for (const o of bucket) if (!o.down && visit(o)) return true;
+      if (bucket)
+        for (const o of bucket) if (!o.down && (includeLoose || !o.loose) && visit(o)) return true;
     }
   return false;
 }
@@ -2872,16 +3359,15 @@ const contactText = {
 };
 function impact(u, hit, speed) {
   if (!u.enemy) $('alert').textContent = contactText[hit.kind];
+  if (hit.kind === 'boundary' || hit.kind === 'water') return;
   if (speed < 1.6 || clock < u.bumpUntil || distance(u, player) > 65) return;
   u.bumpUntil = clock + 0.38;
-  const metal = ['rail', 'vehicle', 'wreck'].includes(hit.kind);
   const d = min(
     hullWidth / max(0.001, abs(hit.nx * cos(u.angle) + hit.nz * sin(u.angle))),
     hullLength / max(0.001, abs(hit.nx * sin(u.angle) - hit.nz * cos(u.angle))),
   );
   const point = new V(u.x - hit.nx * d, ground(u.x, u.z) + 0.7, u.z - hit.nz * d);
-  puff(point, metal ? 0xffc478 : 0xcab499, metal ? 0.88 : 1.7, metal ? 0.2 : 0.58, 0.58, metal);
-  if (!u.enemy) ride += min(0.037, speed * 0.003);
+  contactBurst(u, hit, speed, point);
 }
 function moveVehicle(u, travel) {
   if (!travel) return;
@@ -2897,12 +3383,15 @@ function moveVehicle(u, travel) {
       if (tree) topple(hit.object, vx, vz);
       else knockPanel(hit.object, vx);
       impact(u, hit, speed);
+      if (tree) ram(u, hit, speed);
+      if (!u.hp || !mobility(u)) break;
       const factor = tree ? 0.58 : 0.9;
       u.speed *= factor;
       vx *= factor;
       vz *= factor;
       hit = vehicleContact(u, u.x + vx, u.z + vz);
     }
+    if (!u.hp || !mobility(u)) break;
     if (hit) {
       // Advance to first contact, then keep just the tangential displacement.
       let lo = 0,
@@ -2917,7 +3406,9 @@ function moveVehicle(u, travel) {
       const dot = vx * hit.nx + vz * hit.nz,
         normalSpeed = abs(dot) / hypot(vx, vz);
       const speed = normalSpeed * abs(u.speed);
-      impact(u, hit, speed);
+      const closing = closingSpeed(hit, speed);
+      impact(u, hit, closing);
+      ram(u, hit, speed);
       if (hit.kind === 'house' && speed >= 4.1 && clock >= u.wallUntil) {
         u.wallUntil = clock + 0.6;
         const wall = hit.object;
@@ -2926,10 +3417,7 @@ function moveVehicle(u, travel) {
         u.speed = 0;
         break;
       }
-      if (hit.other || hit.kind === 'wreck') {
-        ram(u, hit, speed);
-        if (!u.hp || !mobility(u)) break;
-      }
+      if (!u.hp || !mobility(u)) break;
       const tangent = Math.sqrt(max(0, 1 - normalSpeed ** 2));
       if (tangent < 0.25 || dot >= 0) {
         u.speed = 0;
@@ -2989,16 +3477,18 @@ function cameraLimit(p, dx, dz, lift) {
 // Ray tests use the actual gaps between bridge beams, roof shapes and fence
 // boards. Reuse one local-space mesh per design, including for unloaded tiles.
 const treeRayMeshes = pines.map(([core]) => new T.Mesh(core, pineMaterials[0]));
+const stoneRayMesh = new T.Mesh(rocks[0], rockMat);
 const sceneryRay = new T.Raycaster(),
   upAxis = new V(0, 1, 0);
 function sceneRange(from, dir, limit, result) {
   let d = limit,
     nearest = null,
     candidate;
-  function accept(t) {
+  function accept(t, normal) {
     if (t >= 0 && t <= d) {
       d = t;
       nearest = candidate;
+      if (result) result.normal = normal;
     }
   }
   const seen = new Set();
@@ -3015,14 +3505,25 @@ function sceneRange(from, dir, limit, result) {
     candidate = o;
     if (o.kind === 'wreck') {
       const c = contactWith(o.unit, from, dir, d);
-      if (c) accept(c.distance);
+      if (c) accept(c.distance, c.face.normal.clone().transformDirection(c.object.matrixWorld));
+    } else if (o.kind === 'rock') {
+      if (hypot(o.x - from.x, o.z - from.z) > d + o.r * 1.25) return;
+      stoneRayMesh.matrixWorld.copy(o.matrix);
+      sceneryRay.set(from, dir);
+      sceneryRay.far = d;
+      const c = sceneryRay.intersectObject(stoneRayMesh, false)[0];
+      if (c)
+        accept(
+          c.distance,
+          c.face.normal.clone().applyNormalMatrix(new T.Matrix3().getNormalMatrix(o.matrix)),
+        );
     } else if (o.kind === 'rail') {
       if (!seen.has(o.bridge)) {
         seen.add(o.bridge);
         cast(bridgeAsset, o.bridge, 0, 0, 0);
       }
     } else if (o.kind === 'house')
-      cast(houseAsset(o, 0), o.x, ground(o.x, o.z) - 0.84, o.z, atan2(o.s, o.c));
+      cast(houseAsset(o, 0), o.x, terrainHeight(o.x, o.z) - 0.84, o.z, atan2(o.s, o.c));
     else if (o.kind === 'fence') cast(panelAsset, o.x, o.base, o.z, o.end < 0 ? pi : 0);
     else if (o.kind === 'pole') {
       const center = crossing(o.x),
@@ -3053,7 +3554,7 @@ function sceneRange(from, dir, limit, result) {
   }
   // A box of radius 7 around each sample covers the segment and roof overhang.
   for (let i = 0; i < d + 5; i += 10)
-    nearbySolids(from.x + dir.x * i, from.z + dir.z * i, result ? 10 : 7, visit);
+    nearbySolids(from.x + dir.x * i, from.z + dir.z * i, result ? 10 : 7, visit, true);
   if (result) result.object = nearest;
   return d;
 }
@@ -3479,16 +3980,31 @@ function wreckSmoke(u, dt) {
     }
   }
 }
+function closingSpeed(hit, speed) {
+  const v = hit.other;
+  return max(0, speed + (v ? v.speed * (sin(v.angle) * hit.nx - cos(v.angle) * hit.nz) : 0));
+}
+// Soft objects yield more readily. The normal component, not dashboard speed,
+// drives both the collision threshold and the severity of the impact.
+const resistance = { rock: 1.13, house: 0.92, rail: 0.83, pole: 0.62, tree: 0.48, wreck: 1, vehicle: 1 };
 function ram(u, hit, speed) {
   const v = hit.other;
-  const closing = speed + (v ? v.speed * (sin(v.angle) * hit.nx - cos(v.angle) * hit.nz) : 0);
-  if (closing < 3.1 || clock < u.ramUntil || (v && clock < v.ramUntil)) return;
-  const loss = Math.round(clamp((closing - 2) * 1.45, 2, 32));
+  const factor = resistance[hit.kind];
+  if (!factor) return;
+  const closing = closingSpeed(hit, speed);
+  const threshold = v ? 3.1 : hit.kind === 'tree' ? 5.3 : 4.1;
+  if (closing < threshold || clock < u.ramUntil || (v && clock < v.ramUntil)) return;
+  const loss = Math.round(clamp((closing - 2) * 1.45 * factor, 2, 32));
   function dent(unit, nx, nz) {
     unit.ramUntil = clock + 0.8;
     const side = nx * cos(unit.angle) + nz * sin(unit.angle);
     const zone = abs(side) > 0.72 ? (side > 0 ? 'right' : 'left') : 'hull';
-    applyHit(unit, zone, loss, u === player || v === player);
+    const rear = nz * cos(unit.angle) - nx * sin(unit.angle);
+    const local =
+      zone === 'hull'
+        ? new V(side * 1.65, 1.17, Math.sign(rear) * 3.23)
+        : new V(Math.sign(side) * 2, 0.94, rear * 2.9);
+    applyHit(unit, zone, loss, u === player || v === player, local);
     if (!unit.hp) explode(unit.body.position, true);
   }
   dent(u, -hit.nx, -hit.nz);
@@ -3577,7 +4093,7 @@ function resetArmor(u) {
     showDamage(u, id, 0);
   }
 }
-function applyHit(u, id, collisionLoss = 0, notify = true) {
+function applyHit(u, id, collisionLoss = 0, notify = true, localPoint = null) {
   if (!u.hp) return;
   const zone = zones[id],
     before = u.wear[id];
@@ -3594,6 +4110,17 @@ function applyHit(u, id, collisionLoss = 0, notify = true) {
   u.hp = max(0, u.hp - lost);
   const stage = (u.wear[id] = min(3, before + 1));
   showDamage(u, id, stage);
+  if (localPoint)
+    for (const mesh of u.surfaces) {
+      if (mesh.userData.module === id) {
+        mesh.userData.dents[stage - 1].set(
+          localPoint.x,
+          localPoint.y,
+          localPoint.z,
+          collisionLoss ? 0.82 : 0.38,
+        );
+      }
+    }
   if (!mobility(u)) u.speed = 0;
   if (!u.hp) wreckVehicle(u);
   const state = stage === 3 ? zone.failure : ['', '轻损', '重损'][stage];
@@ -3689,9 +4216,30 @@ function distance(a, b) {
 }
 function pose(u) {
   const { x, z, angle, body } = u;
-  const slopeX = (ground(x + 2, z) - ground(x - 2, z)) * 0.25;
-  const slopeZ = (ground(x, z + 2) - ground(x, z - 2)) * 0.25;
-  body.position.set(x, ground(x, z), z);
+  // Fit the body to the ground under both tracks. A narrow pit between them
+  // must not pull the entire hull down to the lowest point of the bowl.
+  let height = onDeck(x, z) ? 1.52 : terrainHeight(x, z);
+  let slopeX = (terrainHeight(x + 2, z) - terrainHeight(x - 2, z)) * 0.25;
+  let slopeZ = (terrainHeight(x, z + 2) - terrainHeight(x, z - 2)) * 0.25;
+  if (onDeck(x, z)) slopeX = slopeZ = 0;
+  if (impactTiles.size) {
+    const c = cos(angle),
+      s = sin(angle);
+    let right = 0,
+      rear = 0;
+    for (const w of [-1.57, 1.57])
+      for (const l of [-2.1, 0, 2.1]) {
+        const px = x + w * c - l * s,
+          pz = z + w * s + l * c;
+        const offset = onDeck(px, pz) ? 0 : craterAt(px, pz);
+        height += offset / 6;
+        right += (offset * w) / (6 * 1.57 ** 2);
+        rear += (offset * l) / (4 * 2.1 ** 2);
+      }
+    slopeX += right * c - rear * s;
+    slopeZ += right * s + rear * c;
+  }
+  body.position.set(x, height, z);
   body.rotation.set(-Math.atan(slopeZ), 0, Math.atan(slopeX));
   body.rotateY(-angle);
   if (u.enemy) u.turret.rotation.y = angle - u.bearing;
@@ -3702,6 +4250,7 @@ function reset() {
   rounds.length = particles.length = 0;
   clearPrints();
   resetFences();
+  resetImpacts();
   resetDestruction();
   wrecks.clear();
   initializeRoutes();
@@ -4241,7 +4790,8 @@ function advanceRound(r, dt) {
       result = {};
     let d = sceneRange(p, dir, length, result);
     let vehicle = null,
-      zone = null;
+      zone = null,
+      hitNormal = null;
     for (const u of units) {
       if (!u.hp || u.enemy === r.u.enemy) continue;
       const contact = contactWith(u, p, dir, d);
@@ -4249,10 +4799,11 @@ function advanceRound(r, dt) {
         d = contact.distance;
         vehicle = u;
         zone = contact.object.userData.module;
+        hitNormal = contact.face.normal.clone().transformDirection(contact.object.matrixWorld);
       }
     }
     function below(t) {
-      return p.y + dir.y * t <= ground(p.x + t * dir.x, p.z + t * dir.z);
+      return p.y + dir.y * t <= max(-0.55, ground(p.x + t * dir.x, p.z + t * dir.z));
     }
     const land = below(d);
     if (land) {
@@ -4272,7 +4823,7 @@ function advanceRound(r, dt) {
       continue;
     }
     if (!land) {
-      if (vehicle) applyHit(vehicle, zone);
+      if (vehicle) applyHit(vehicle, zone, 0, true, vehicle.modules[zone].worldToLocal(p.clone()));
       else {
         const o = result.object;
         if (o.kind === 'house') damageHouse(o, p);
@@ -4285,7 +4836,9 @@ function advanceRound(r, dt) {
         }
       }
     }
-    explode(p, vehicle && !vehicle.hp);
+    const surface = land ? null : vehicle ? { kind: 'vehicle' } : result.object;
+    projectileBurst(p, dir, surface, hitNormal || result.normal);
+    if (vehicle && !land && !vehicle.hp) explode(p, true);
     return true;
   }
   if (r.trail) {
@@ -4298,8 +4851,13 @@ function advanceRound(r, dt) {
 function effects(dt) {
   advanceTrees(dt);
   updateForest(camera.position);
-  advanceDebris(dt);
   for (const u of units) smoke(u, dt);
+  advanceVisuals(dt);
+  advanceShots(dt);
+}
+function advanceVisuals(dt) {
+  advanceDebris(dt);
+  updateSparks(dt);
   for (let i = particles.length - 1; i >= 0; i--) {
     const e = particles[i];
     e.age += dt;
@@ -4309,10 +4867,13 @@ function effects(dt) {
       particles.splice(i, 1);
       continue;
     }
+    if (e.dust) e.velocity.multiplyScalar(Math.exp(-0.94 * dt));
     e.m.position.addScaledVector(e.velocity, dt);
     e.m.scale.setScalar(e.size * (0.46 + t));
-    e.m.material.opacity = e.opacity * (1 - t);
+    e.m.material.opacity = e.opacity * (1 - t) * (e.dust ? smooth(0, 0.085, t) : 1);
   }
+}
+function advanceShots(dt) {
   for (let i = rounds.length - 1; i >= 0; i--) {
     const r = rounds[i];
     if (!advanceRound(r, dt)) {
@@ -4573,6 +5134,17 @@ function loop(now) {
     dt = clamp(interval, 0, 0.1);
   last = now;
   adjustQuality(interval);
+  if (mode === 'victory' || mode === 'defeat') {
+    if (particles.length || debris.length || sparks.length || movingTrees.size || falling.size) {
+      advanceVisuals(dt);
+      advanceTrees(dt);
+      advanceFences(dt);
+      updateForest(camera.position);
+      flash.intensity *= Math.exp(-24 * dt);
+      renderer.render(scene, camera);
+    }
+    return;
+  }
   if (mode !== 'play' || (!active && !dirty && !queue.length)) return;
   dirty = false;
   if (active) clock += dt;

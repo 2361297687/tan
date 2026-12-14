@@ -18,7 +18,7 @@ for path in sorted(assets.iterdir()):
         mime = 'jpeg' if path.suffix == '.jpg' else 'png'
         images[path.name] = f'data:image/{mime};base64,' + b64encode(path.read_bytes()).decode()
 
-for name in ("assets/three.min.js", "scene.js", "world.js", "collision.js", "destruction.js", "game.js"):
+for name in ("assets/three.min.js", "scene.js", "impacts.js", "world.js", "collision.js", "destruction.js", "game.js"):
     code = read(name)
     if name == "assets/three.min.js":
         code = '/*\n' + read("assets/three.LICENSE.txt") + '\n*/\n' + code

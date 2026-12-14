@@ -417,16 +417,31 @@ function wreckSmoke(u, dt) {
     }
   }
 }
+function closingSpeed(hit, speed) {
+  const v = hit.other;
+  return max(0, speed + (v ? v.speed * (sin(v.angle) * hit.nx - cos(v.angle) * hit.nz) : 0));
+}
+// Soft objects yield more readily. The normal component, not dashboard speed,
+// drives both the collision threshold and the severity of the impact.
+const resistance = { rock: 1.13, house: 0.92, rail: 0.83, pole: 0.62, tree: 0.48, wreck: 1, vehicle: 1 };
 function ram(u, hit, speed) {
   const v = hit.other;
-  const closing = speed + (v ? v.speed * (sin(v.angle) * hit.nx - cos(v.angle) * hit.nz) : 0);
-  if (closing < 3.1 || clock < u.ramUntil || (v && clock < v.ramUntil)) return;
-  const loss = Math.round(clamp((closing - 2) * 1.45, 2, 32));
+  const factor = resistance[hit.kind];
+  if (!factor) return;
+  const closing = closingSpeed(hit, speed);
+  const threshold = v ? 3.1 : hit.kind === 'tree' ? 5.3 : 4.1;
+  if (closing < threshold || clock < u.ramUntil || (v && clock < v.ramUntil)) return;
+  const loss = Math.round(clamp((closing - 2) * 1.45 * factor, 2, 32));
   function dent(unit, nx, nz) {
     unit.ramUntil = clock + 0.8;
     const side = nx * cos(unit.angle) + nz * sin(unit.angle);
     const zone = abs(side) > 0.72 ? (side > 0 ? 'right' : 'left') : 'hull';
-    applyHit(unit, zone, loss, u === player || v === player);
+    const rear = nz * cos(unit.angle) - nx * sin(unit.angle);
+    const local =
+      zone === 'hull'
+        ? new V(side * 1.65, 1.17, Math.sign(rear) * 3.23)
+        : new V(Math.sign(side) * 2, 0.94, rear * 2.9);
+    applyHit(unit, zone, loss, u === player || v === player, local);
     if (!unit.hp) explode(unit.body.position, true);
   }
   dent(u, -hit.nx, -hit.nz);

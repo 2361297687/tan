@@ -103,10 +103,13 @@ const earth = new T.MeshPhongMaterial({
   specular: 0x302c27,
 });
 earth.onBeforeCompile = (shader) => {
+  shader.vertexShader =
+    'attribute float cut; varying float vCut;\n' +
+    shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vCut=cut;');
   shader.uniforms.dirt = { value: soil };
   shader.uniforms.relief = { value: grit };
   shader.fragmentShader =
-    'uniform sampler2D dirt, relief;\n' +
+    'varying float vCut; uniform sampler2D dirt, relief;\n' +
     shader.fragmentShader
       .replace(
         '#include <map_fragment>',
@@ -127,7 +130,10 @@ earth.onBeforeCompile = (shader) => {
      vec3 gravel=mix(dirtColor,pebbles,.74)*(.52+broad.r*.98);
      gravel*=1.-rut*(.27+.24*grooves);
      gravel=mix(gravel,meadow,.58*smoothstep(.15,.38,turf.g)*(1.-smoothstep(.15,.95,across)));
-     diffuseColor.rgb*=mix(meadow,gravel,road)*vColor.g;
+     float scorched=smoothstep(.005,.12,abs(vCut)+.018*(pebbles.r-.32));
+     vec3 exposed=pebbles*vec3(.57,.39,.25)*(.53+gritNormal.r*.24);
+     exposed*=mix(.32,1.38,smoothstep(-.58,.18,vCut));
+     diffuseColor.rgb*=mix(mix(meadow,gravel,road)*vColor.g,exposed,scorched);
    `,
       )
       .replace('#include <color_fragment>', '')
@@ -399,13 +405,15 @@ const soft = radial();
 function vehicleFinish(mesh, id) {
   const m = mesh.material;
   const belt = mesh.parent.userData.phase;
+  const dents = (mesh.userData.dents = Array.from({ length: 3 }, () => new T.Vector4(0, 0, 0, 0)));
   m.customProgramCacheKey = () => (belt ? 'worn-belt' : 'worn-vehicle');
   m.specular.setHex(0x484942);
   m.shininess = 24;
   m.onBeforeCompile = (shader) => {
+    shader.uniforms.dents = { value: dents };
     shader.uniforms.dustMap = { value: soil };
     shader.uniforms.baseHeight = { value: id === 'turret' ? 1.72 : id === 'gun' ? 2.2 : 0 };
-    const vary = 'varying vec4 vBorder; varying vec3 vSurface;\n';
+    const vary = 'varying vec4 vBorder; varying vec3 vSurface, vLocal;\n';
     shader.vertexShader =
       vary +
       'attribute vec4 border;\n' +
@@ -413,6 +421,7 @@ function vehicleFinish(mesh, id) {
         '#include <begin_vertex>',
         `
       #include <begin_vertex>
+      vLocal=position;
       vBorder=border;
       vSurface=vec3(uv,position.y);
     `,
@@ -434,7 +443,7 @@ function vehicleFinish(mesh, id) {
     }
     shader.fragmentShader =
       vary +
-      'uniform sampler2D dustMap; uniform float baseHeight;\n' +
+      'uniform sampler2D dustMap; uniform float baseHeight; uniform vec4 dents[3];\n' +
       shader.fragmentShader
         .replace(
           '#include <color_fragment>',
@@ -455,6 +464,16 @@ function vehicleFinish(mesh, id) {
         float tail=step(.68,vColor.r)*(1.-step(.04,vColor.g));
         diffuseColor.rgb=mix(finish,vec3(.32,.29,.23)*diffuse,wear*.52);
         diffuseColor.rgb=mix(diffuseColor.rgb,grit*vec3(.51,.43,.37)*diffuse,mud*.43);
+        for(int i=0;i<3;i++){
+          if(dents[i].w>0.){
+            vec3 delta=vLocal-dents[i].xyz;
+            float d=length(delta*vec3(.87,1.38,.87))/dents[i].w+.49*(grit.r-.28);
+            float scrape=smoothstep(.36,.65,d)*(1.-smoothstep(.70,1.13,d));
+            float bare=smoothstep(.2,.43,streak+.43*grit.g);
+            diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.36,.33,.27),scrape*bare*.83);
+            diffuseColor.rgb=mix(vec3(.019,.015,.013),diffuseColor.rgb,smoothstep(.19,.57,d));
+          }
+        }
       `,
         )
         .replace(
@@ -840,6 +859,7 @@ function tank(enemy) {
 function showDamage(u, id, stage) {
   for (const mesh of u.surfaces) {
     if (mesh.userData.module !== id) continue;
+    if (!stage) for (const dent of mesh.userData.dents) dent.w = 0;
     mesh.material.color.setHex([0xffffff, 0xbf9675, 0x775247, 0x443332][stage]);
     mesh.material.emissive.setHex([0, 0x130700, 0x260a02, 0x100300][stage]);
   }
@@ -930,6 +950,7 @@ function updateTreads(u) {
       const t = (i + 0.5) / count;
       const px = last.x + (x - last.x) * t,
         pz = last.z + (z - last.z) * t;
+      if (impactTiles.size && abs(craterAt(px, pz)) > 0.018) continue;
       dummy.position.set(px, ground(px, pz) + 0.036, pz);
       dummy.rotation.set(
         -Math.atan(ground(px, pz + 0.5) - ground(px, pz - 0.5)),

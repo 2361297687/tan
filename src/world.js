@@ -34,7 +34,7 @@ function terrainHeight(x, z) {
   );
 }
 function ground(x, z) {
-  return abs(z) <= 28 && abs(x - crossing(x)) < 7.5 ? 1.52 : terrainHeight(x, z);
+  return onDeck(x, z) ? 1.52 : surfaceHeight(x, z);
 }
 function outOfBounds(x, z) {
   return max(abs(x), abs(z)) > extent;
@@ -519,7 +519,38 @@ water.onBeforeCompile = (s) => {
 };
 const waterPlane = new T.PlaneGeometry(tileSize, tileSize).rotateX(-pi / 2);
 const rocks = [new T.DodecahedronGeometry(1, 1), new T.DodecahedronGeometry(1)];
-const rockMat = new T.MeshLambertMaterial({ color: 0x746f64 });
+const rockMat = new T.MeshLambertMaterial({ color: 0x989282 });
+rockMat.onBeforeCompile = (shader) => {
+  shader.uniforms.mineral = { value: grit };
+  shader.uniforms.stain = { value: soil };
+  shader.vertexShader =
+    'varying vec3 vStone;\n' +
+    shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      `
+    #include <begin_vertex>
+    vStone=(instanceMatrix*vec4(position,1.)).xyz;`,
+    );
+  shader.fragmentShader =
+    'varying vec3 vStone; uniform sampler2D mineral,stain;\n' +
+    shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `
+    #include <color_fragment>
+    vec3 weights=abs(normalize(cross(dFdx(vStone),dFdy(vStone))));
+    weights=pow(weights,vec3(4.));
+    weights/=dot(weights,vec3(1.));
+    vec2 uvStone=vStone.xy+vec2(.47,.69)*vStone.z;
+    vec3 grains=texture2D(mineral,vStone.xy*.49).rgb*weights.z
+               +texture2D(mineral,vStone.xz*.49).rgb*weights.y
+               +texture2D(mineral,vStone.yz*.49).rgb*weights.x;
+    float mottle=texture2D(stain,vStone.zy*.22+vStone.x*.11).r;
+    float vein=texture2D(mineral,uvStone*vec2(.08,.78)+grains.gb*.034).r;
+    float bands=smoothstep(.45,.61,vein);
+    diffuseColor.rgb*=mix(vec3(.67,.71,.76),vec3(1.36,1.29,1.21),bands);
+    diffuseColor.rgb*=clamp(.70+1.1*mottle+1.85*(grains.r-.5),.45,1.72);`,
+    );
+};
 const shadeMat = new T.MeshBasicMaterial({
   map: soft,
   color: 0x251d14,
@@ -532,17 +563,24 @@ const shadePlane = new T.PlaneGeometry(1, 1).rotateX(-pi / 2);
 // Add a short skirt to hide seams between adjacent terrain resolutions.
 function terrainMesh(cx, cz, level) {
   const steps = [50, 25, 10][level],
-    stride = steps + 1;
+    marks = impactTiles.get(tileKey(tileIndex(cx), tileIndex(cz))),
+    xs = terrainAxis(cx, steps, marks, 'x', level),
+    zs = terrainAxis(cz, steps, marks, 'z', level),
+    stride = xs.length,
+    rows = zs.length;
   const coords = [],
     colors = [],
     uv = [],
-    faces = [];
-  for (let j = 0; j <= steps; j++)
-    for (let i = 0; i <= steps; i++) {
-      const x = cx + tileSize * (i / steps - 0.5),
-        z = cz + tileSize * (j / steps - 0.5);
-      const y = terrainHeight(x, z),
+    faces = [],
+    cuts = [];
+  for (let j = 0; j < rows; j++)
+    for (let i = 0; i < stride; i++) {
+      const x = xs[i],
+        z = zs[j],
+        cut = marks ? craterAt(x, z, marks) : 0;
+      const y = terrainHeight(x, z) + cut,
         road = roadDistance(x, z);
+      cuts.push(cut);
       coords.push(x, y, z);
       uv.push(x * 0.1, z * 0.1);
       colors.push(
@@ -555,15 +593,16 @@ function terrainMesh(cx, cz, level) {
     }
   const landFaceCount = faces.length;
   const rim = [];
-  for (let i = 0; i < steps; i++) rim.push(i);
-  for (let i = 0; i < steps; i++) rim.push(steps + i * stride);
-  for (let i = 0; i < steps; i++) rim.push(stride * stride - 1 - i);
-  for (let i = 0; i < steps; i++) rim.push((steps - i) * stride);
+  for (let i = 0; i < stride - 1; i++) rim.push(i);
+  for (let i = 0; i < rows - 1; i++) rim.push(stride - 1 + i * stride);
+  for (let i = 0; i < stride - 1; i++) rim.push(stride * rows - 1 - i);
+  for (let i = 0; i < rows - 1; i++) rim.push((rows - 1 - i) * stride);
   const low = coords.length / 3;
   for (const [i, k] of rim.entries()) {
     coords.push(coords[k * 3], coords[k * 3 + 1] - 4, coords[k * 3 + 2]);
     colors.push(...colors.slice(3 * k, 3 * k + 3));
     uv.push(uv[2 * k], uv[2 * k + 1]);
+    cuts.push(cuts[k]);
     const next = (i + 1) % rim.length;
     faces.push(k, rim[next], low + i, rim[next], low + next, low + i);
   }
@@ -573,6 +612,7 @@ function terrainMesh(cx, cz, level) {
     ['position', coords, 3],
     ['color', colors, 3],
     ['uv', uv, 2],
+    ['cut', cuts, 1],
   ])
     geo.setAttribute(key, new T.Float32BufferAttribute(data, size));
   geo.computeVertexNormals();
@@ -582,9 +622,9 @@ function terrainMesh(cx, cz, level) {
     const x = coords[k * 3],
       z = coords[k * 3 + 2];
     const n = new V(
-      terrainHeight(x - 1, z) - terrainHeight(x + 1, z),
-      2,
-      terrainHeight(x, z - 1) - terrainHeight(x, z + 1),
+      surfaceHeight(x - 0.25, z) - surfaceHeight(x + 0.25, z),
+      0.5,
+      surfaceHeight(x, z - 0.25) - surfaceHeight(x, z + 0.25),
     ).normalize();
     for (const index of [k, low + i]) geo.attributes.normal.setXYZ(index, n.x, n.y, n.z);
   }
@@ -635,29 +675,13 @@ function loadTile(ix, iz, level) {
       }
   const shades = [],
     stones = [];
-  if (!level && abs(cz) <= 100) {
-    const shoreRoll = sequence(ix + 13, iz + 61);
-    for (let i = 0; i < 125; i++) {
-      const px = cx + shoreRoll(-50, 50),
-        pz = river(px) + (i % 2 ? 1 : -1) * shoreRoll(18.5, 24.5);
-      if (tileIndex(pz) !== iz || abs(px - crossing(px)) < 9) continue;
-      const r = shoreRoll(0.13, 0.85);
-      dummy.position.set(px, terrainHeight(px, pz), pz);
-      dummy.rotation.set(0, shoreRoll(0, pi), 0.2);
-      dummy.scale.set(1.5 * r, 0.82 * r, r);
-      dummy.updateMatrix();
-      stones.push([dummy.matrix.clone()]);
-    }
-  }
+  const shore = shoreStones.get(tileKey(ix, iz));
+  if (shore) batch(g, rocks[level ? 1 : 0], rockMat, shore, !level);
   for (const o of nearby(cx, cz)) {
     const { x, z, r, kind } = o,
-      y = ground(x, z);
+      y = terrainHeight(x, z);
     if (kind === 'rock') {
-      dummy.position.set(x, y - 0.22, z);
-      dummy.scale.set(r * 1.18, r * 0.91, r);
-      dummy.rotation.set(0.17, o.angle, 0.14);
-      dummy.updateMatrix();
-      stones.push([dummy.matrix.clone()]);
+      stones.push([o.matrix]);
     } else {
       const root = group(g, x, y - 0.84, z);
       root.rotation.y = o.angle;
@@ -677,10 +701,11 @@ function loadTile(ix, iz, level) {
       shades.push([dummy.matrix.clone()]);
     }
   }
-  batch(g, rocks[level ? 1 : 0], rockMat, stones, !level);
+  batch(g, rocks[0], rockMat, stones, !level);
   renderForest(g, ix, iz, level, shades);
   batch(g, shadePlane, shadeMat, shades, false);
   const grassClumps = [];
+  let blades;
   if (!level) {
     for (let i = 0; i < 1500; i++) {
       const x = cx + randLocal(-50, 50),
@@ -691,7 +716,7 @@ function loadTile(ix, iz, level) {
       place(
         grassClumps,
         x,
-        ground(x, z) - 0.055,
+        terrainHeight(x, z) - 0.055,
         z,
         h * 2,
         h,
@@ -699,11 +724,32 @@ function loadTile(ix, iz, level) {
         new T.Color(light * 0.8, light, light * 0.81),
       );
     }
-    batch(g, plane, meadow, grassClumps, false);
+    blades = batch(g, plane, meadow, grassClumps, false);
   }
+  function clearGrass() {
+    if (!blades) return;
+    let n = 0;
+    for (const [matrix, color] of grassClumps) {
+      const e = matrix.elements;
+      if (abs(craterAt(e[12], e[14])) > 0.015) continue;
+      blades.setMatrixAt(n, matrix);
+      blades.setColorAt(n++, color);
+    }
+    blades.count = n;
+    blades.instanceMatrix.needsUpdate = blades.instanceColor.needsUpdate = true;
+    blades.boundingSphere = null;
+  }
+  if (impactTiles.has(tileKey(ix, iz))) clearGrass();
   scene.add(g);
   return {
     level,
+    land,
+    refreshLand() {
+      const next = terrainMesh(cx, cz, level);
+      land.geometry.dispose();
+      land.geometry = next.geometry;
+      clearGrass();
+    },
     sprays: g.userData.sprays,
     dispose() {
       scene.remove(g);
