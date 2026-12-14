@@ -10,6 +10,23 @@
 <body>
 <canvas id="world"></canvas>
 <div id="hud">
+ <div id="optics" aria-hidden="true">
+  <div class="lens">
+   <svg viewBox="-300 -300 600 600" fill="none">
+    <g stroke="currentColor" fill="none">
+     <circle r="293" stroke-width="2"/>
+     <circle r="279" opacity=".55"/>
+     <path d="M-292 0h226M66 0h226M0-292v226M0 66v226" stroke-width="1.5"/>
+     <path d="M-292 0h98M194 0h98M0 194v98" stroke-width="6"/>
+     <path id="scale" d="M84-8v16M105-4v8M126-8v16M147-4v8M168-8v16M189-4v8" stroke-width="2"/>
+     <use href="#scale" transform="rotate(90)"/>
+     <use href="#scale" transform="rotate(180)"/>
+     <use href="#scale" transform="rotate(270)"/>
+    </g>
+   </svg>
+   <span>4×</span>
+  </div>
+ </div>
  <header>
   <div class="badge"><svg viewBox="0 0 48 40"><path d="M6 19h5l3-9h14l3 4 15-3v4l-14 3 2 3H6zM3 23h36l-5 9H9zm8 3 2 3h16l2-3z" fill-rule="evenodd"/></svg></div>
   <div class="brand">钢铁前线<small>IRON FRONT</small></div>
@@ -26,8 +43,9 @@
   <circle r="25" fill="none" stroke="#fff9" stroke-width="1"/>
   <circle id="reload" r="25" fill="none" stroke="#fff" stroke-width="2" transform="rotate(-90)" stroke-dasharray="157.1"/>
   <path d="M-41 0h23M41 0H18M0 18v17M0-35v17" stroke="white" stroke-width="2"/>
-  <circle r="2.6" fill="#ffcc49"/>
+  <circle r="4" fill="none" stroke="white" stroke-width="1"/>
  </svg><div id="feedback"></div></div>
+ <div id="impact"></div>
  <div id="alert"></div>
  <div id="damage"></div>
  <div id="panel">
@@ -35,7 +53,7 @@
   <div class="bar"><div id="health"></div></div>
   <div class="speed"><b id="speed">0</b> KM/H <em></em><svg viewBox="0 0 12 28"><path d="M2 12Q2 6 6 1q4 5 4 11v11H2zm0 13h8v2H2z"/></svg><span id="ready">已装填</span></div>
  </div>
- <nav><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 驾驶</span><span><i class="mouse"></i>移动瞄准</span><span><i class="mouse click"></i>左键开火</span><span><kbd>Esc</kbd> 暂停</span></nav>
+ <nav><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 驾驶</span><span><i class="mouse"></i>移动瞄准</span><span><i class="mouse click"></i>左键开火</span><span><i class="mouse click right"></i><b id="zoomKey">右键开镜</b></span><span><kbd>Esc</kbd> 暂停</span></nav>
  <canvas id="radar" width="440" height="440"></canvas>
 </div>
 <section id="menu" hidden><div><small>IRON FRONT　 /　 松岭山谷</small><h1 id="headline"></h1><p id="result"></p><button id="resume">继续战斗</button><button id="restart">重新开始</button></div></section>

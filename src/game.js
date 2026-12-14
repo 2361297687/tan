@@ -20,7 +20,17 @@ let yaw,
   noticeTime = 0,
   trigger = false,
   muted = false;
-const aim = new V(),
+// Angles are in radians; speeds are per second, independent of rendering FPS.
+const traverseSpeed = 1.02,
+  elevationSpeed = 0.46,
+  magnification = 4;
+let scoped = false,
+  scopePitch = 0,
+  ride = 0,
+  travelPhase = 0;
+const gunAxis = new V(),
+  pivot = new V(),
+  aim = new V(),
   ray = new V(),
   temp = new V(),
   flash = new T.PointLight(0xffa638, 0, 16);
@@ -31,10 +41,17 @@ for (const e of foes) {
   e.marker.innerHTML = '<i></i><div></div><span></span>';
   $('markers').append(e.marker);
 }
+function updateLens() {
+  const baseFov = camera.aspect < 1.3 ? 64 : 54;
+  camera.fov = scoped ? (360 / pi) * Math.atan(Math.tan((baseFov * pi) / 360) / magnification) : baseFov;
+  camera.updateProjectionMatrix();
+  $('hud').classList.toggle('scoped', scoped);
+  $('zoomKey').textContent = scoped ? '右键退出' : '右键开镜';
+  dirty = true;
+}
 function resize() {
   camera.aspect = innerWidth / innerHeight;
-  camera.fov = camera.aspect < 1.3 ? 64 : 54;
-  camera.updateProjectionMatrix();
+  updateLens();
   dirty = true;
   renderer.setPixelRatio(min(devicePixelRatio, 1.45, 1800 / innerWidth) * quality);
   renderer.setSize(innerWidth, innerHeight);
@@ -59,7 +76,7 @@ function pose(u) {
   body.position.set(x, ground(x, z), z);
   body.rotation.set(-Math.atan(slopeZ), 0, Math.atan(slopeX));
   body.rotateY(-angle);
-  u.turret.rotation.y = angle - u.bearing;
+  if (u.enemy) u.turret.rotation.y = angle - u.bearing;
   u.gun.position.z = -1.26 + u.kick * 0.53;
 }
 function reset() {
@@ -98,6 +115,11 @@ function reset() {
   });
   yaw = 0;
   pitch = 0.145;
+  ride = travelPhase = scopePitch = 0;
+  scoped = false;
+  player.turret.rotation.y = player.angle;
+  player.gun.rotation.x = 0;
+  updateLens();
   recoil = damage = clock = noticeTime = 0;
   aimTime = -1;
   flash.intensity = 0;
@@ -160,6 +182,7 @@ function stop(state) {
     '已击毁 ' + foes.filter((u) => !u.hp).length + ' / 5　 ·　 剩余装甲 ' + player.hp + '%';
 }
 function capture() {
+  if (document.pointerLockElement) return;
   try {
     $('world')
       .requestPointerLock?.()
@@ -200,20 +223,52 @@ addEventListener('blur', () => {
 document.addEventListener('pointerlockchange', () => {
   if (!document.pointerLockElement && mode === 'play') stop('paused');
 });
+function toggleScope() {
+  scoped = !scoped;
+  if (scoped) {
+    // Start looking along the current turret, including any unfinished rotation.
+    yaw = player.bearing;
+    scopePitch = -Math.asin(clamp(gunAxis.y, -1, 1));
+  }
+  player.body.visible = !scoped;
+  aimTime = clock;
+  updateLens();
+}
+$('world').addEventListener('contextmenu', (e) => e.preventDefault());
 $('world').addEventListener('mousedown', (e) => {
-  if (e.button !== 0 || mode !== 'play') return;
+  if (mode !== 'play' || (e.button !== 0 && e.button !== 2)) return;
+  e.preventDefault();
   enableAudio();
   capture();
+  if (e.button === 2) {
+    toggleScope();
+    return;
+  }
   active = true;
   trigger = true;
-  if (!player.wait) steer(0);
+  if (!player.wait) shoot(player);
 });
-addEventListener('mouseup', () => (trigger = false));
+addEventListener('mouseup', (e) => {
+  if (e.button === 0) trigger = false;
+});
+// Limit how far the view can lead the barrel, even if the hull turns underneath it.
+function limitView() {
+  const lead = scoped ? 0.075 : 0.44;
+  yaw = player.bearing + clamp(wrap(yaw - player.bearing), -lead, lead);
+  if (scoped) {
+    const current = -Math.asin(clamp(gunAxis.y, -1, 1));
+    scopePitch = clamp(scopePitch, current - 0.05, current + 0.05);
+  }
+}
 document.addEventListener('mousemove', (e) => {
   if (mode !== 'play' || (!document.pointerLockElement && e.target !== $('world'))) return;
   dirty = true;
-  yaw += clamp(e.movementX, -130, 130) * 0.0026;
-  pitch = clamp(pitch + clamp(e.movementY, -90, 90) * 0.0017, -0.065, 0.64);
+  const scale = scoped ? 1 / magnification : 1;
+  const dy = clamp(e.movementY, -90, 90) * 0.0017 * scale;
+  yaw += clamp(e.movementX, -130, 130) * 0.0026 * scale;
+  if (scoped) scopePitch = clamp(scopePitch + dy, -0.25, 0.18);
+  pitch = clamp(pitch + dy, -0.025, 0.39);
+  limitView();
   aimTime = clock;
 });
 function drive(u, dt) {
@@ -242,14 +297,46 @@ function steer(dt) {
     p = player;
   const turn = (key('D') - key('A')) * dt * 1.13;
   p.angle += turn;
-  if (clock - aimTime > 0.25 && turn) yaw += turn;
-  if (clock - aimTime > 1.1 && key('W') && !turn && abs(wrap(p.angle - yaw)) < 0.55)
+  if (!scoped && clock - aimTime > 0.25) yaw += turn;
+  if (!scoped && clock - aimTime > 1.1 && key('W') && !turn && abs(wrap(p.angle - yaw)) < 0.55)
     yaw += wrap(p.angle - yaw) * (1 - Math.exp(-1.45 * dt));
   p.speed += (key('W') * 13 - key('S') * 8 - p.speed) * (1 - Math.exp(-dt * 3));
   $('alert').textContent = '';
+  const oldX = p.x,
+    oldZ = p.z,
+    oldHeight = p.body.position.y;
   drive(p, dt);
-  p.bearing = yaw;
   pose(p);
+  const moved = hypot(p.x - oldX, p.z - oldZ);
+  travelPhase += moved * 1.18;
+  const bumps = sin(travelPhase) * 0.008 + sin(travelPhase * 2.34) * 0.003;
+  const climb = (p.body.position.y - oldHeight) / max(dt, 0.001);
+  const motion = (bumps * moved) / max(13 * dt, 0.001) + clamp(climb * 0.005, -0.012, 0.012);
+  ride += (motion - ride) * (1 - Math.exp(-13 * dt));
+
+  pivot.set(0, 0.48, 0);
+  p.turret.localToWorld(pivot);
+  sun.target.position.copy(p.body.position);
+  sun.position.copy(sun.target.position).add(temp.set(-62, 82, -35));
+  limitView();
+  if (scoped) {
+    camera.position.copy(pivot);
+    camera.rotation.set(-scopePitch + recoil * 0.016, -yaw, 0, 'YXZ');
+  } else {
+    chaseCamera(p);
+  }
+  camera.updateMatrixWorld();
+  sky.position.copy(camera.position);
+
+  const crossY = (scoped ? 0 : 0.18) + ride * (scoped ? 2.8 : 2.1);
+  $('sight').style.top = (1 - crossY) * 50 + '%';
+  ray.set(0, crossY, 0.5).unproject(camera).sub(camera.position).normalize();
+  const range = scoped ? 100 : targetRange();
+  aim.copy(camera.position).addScaledVector(ray, range);
+  trackAim(p, dt);
+  if (trigger && !p.wait) shoot(p);
+}
+function chaseCamera(p) {
   const zoom = 13.35 + abs(p.speed) * 0.105 + recoil * 0.55;
   const lift = 5.45 + sin(pitch - 0.145) * 9.6 + sin(clock * 6) * abs(p.speed) * 0.003;
   const dx = -sin(yaw) * zoom,
@@ -268,11 +355,8 @@ function steer(dt) {
     p.z + dz * fraction,
   );
   camera.rotation.set(-pitch + recoil * 0.028, -yaw, 0, 'YXZ');
-  camera.updateMatrixWorld();
-  sky.position.copy(camera.position);
-  sun.target.position.copy(p.body.position);
-  sun.position.copy(sun.target.position).add(temp.set(-62, 82, -35));
-  ray.set(0, 0.18, 0.5).unproject(camera).sub(camera.position).normalize();
+}
+function targetRange() {
   let d = trace(camera.position, ray, 260);
   for (let u of foes) {
     if (!u.hp) continue;
@@ -283,12 +367,34 @@ function steer(dt) {
     const t = temp.dot(ray);
     if (t > 0 && t < d && temp.lengthSq() - t * t < 5.7) d = t;
   }
-  aim.copy(camera.position).addScaledVector(ray, d);
-  temp.copy(aim).sub(p.body.position);
-  p.turret.rotation.y = p.angle - atan2(temp.x, -temp.z);
-  p.gun.rotation.x =
-    clamp(atan2(temp.y - 2.2, max(1, hypot(temp.x, temp.z) - 1.6)), -0.22, 0.35) + recoil * 0.056;
-  if (trigger && !p.wait) shoot(p, aim);
+  return d;
+}
+function trackAim(p, dt) {
+  // Resolve aim in the tilted hull's local space before limiting the two axes.
+  temp.copy(aim);
+  p.body.worldToLocal(temp).sub(p.turret.position);
+  temp.y -= 0.48;
+  const horizontal = hypot(temp.x, temp.z);
+  const turn = wrap(atan2(-temp.x, -temp.z) - p.turret.rotation.y);
+  const lift = clamp(atan2(temp.y, horizontal), -0.2, 0.29) - p.gun.rotation.x;
+  p.turret.rotation.y += clamp(turn, -traverseSpeed * dt, traverseSpeed * dt);
+  p.gun.rotation.x += clamp(lift, -elevationSpeed * dt, elevationSpeed * dt);
+  // Keep rendering until the gun settles even before the first drive or shot.
+  if (abs(turn) > traverseSpeed * dt || abs(lift) > elevationSpeed * dt) dirty = true;
+  p.gun.updateWorldMatrix(true, false);
+  gunAxis.set(0, 0, -1).transformDirection(p.gun.matrixWorld);
+  p.bearing = atan2(gunAxis.x, -gunAxis.z);
+  // The gold marker and the projectile share the same direction.
+  temp.copy(pivot).addScaledVector(gunAxis, pivot.distanceTo(aim)).project(camera);
+  const edge = scoped ? 0.78 : 0.88;
+  const x = clamp(temp.x, -edge / max(1, camera.aspect), edge / max(1, camera.aspect));
+  const y = clamp(temp.y, -edge, edge);
+  $('impact').style.left = (1 + x) * 50 + '%';
+  $('impact').style.top = (1 - y) * 50 + '%';
+  $('impact').classList.toggle(
+    'tracking',
+    abs(turn) > traverseSpeed * dt + 0.012 || abs(lift) > elevationSpeed * dt + 0.009,
+  );
 }
 function trace(from, dir, limit) {
   let d = limit;
@@ -360,7 +466,7 @@ function shoot(u, target) {
   const m = new T.Mesh(orb, tracer);
   m.position.copy(from);
   scene.add(m);
-  const dir = target.clone().sub(from).normalize();
+  const dir = u.enemy ? target.clone().sub(from).normalize() : gunAxis.clone();
   rounds.push({ m, dir, u, left: trace(from, dir, 245) });
   puff(tip, 0xff9e24, 5, 0.16, 1, true);
   puff(tip, 0xffe3a0, 3, 0.11, 1, true);
@@ -510,7 +616,8 @@ function instruments() {
   circle(0, 0, 98, null, '#ffffff5c');
   r.beginPath();
   r.moveTo(0, 0);
-  r.arc(0, 0, 197, -2.25, -0.89);
+  const arc = Math.atan(camera.aspect * Math.tan((camera.fov * pi) / 360));
+  r.arc(0, 0, 197, -pi / 2 - arc, -pi / 2 + arc);
   r.closePath();
   r.fillStyle = '#fff6b326';
   r.fill();
@@ -569,6 +676,7 @@ function hud() {
       !e.hp ||
       d > 108 ||
       abs(temp.x) > 0.97 ||
+      (scoped && hypot(temp.x * camera.aspect, temp.y) > 0.86) ||
       abs(temp.y) > 0.9 ||
       temp.z >= 1 ||
       trace(camera.position, dir.normalize(), len) < len - 2;
