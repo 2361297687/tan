@@ -26,6 +26,7 @@
   }
   const t = treesIn(0, 0).find((t) => t.x === 15 && t.z > 0);
   set(t.x, t.z + 10, 0);
+  v.speed = 2;
   moveVehicle(v, 20);
   check(close(v.z, t.z + t.r + hullLength), 'trunk contact');
   check(

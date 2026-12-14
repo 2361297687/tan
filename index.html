@@ -672,7 +672,7 @@ section button {
  <div id="sight"><svg viewBox="-50 -50 100 100">
   <circle r="25" fill="none" stroke="#fff9" stroke-width="1"/>
   <circle id="reload" r="25" fill="none" stroke="#fff" stroke-width="2" transform="rotate(-90)" stroke-dasharray="157.1"/>
-  <path d="M-41 0h23M41 0H18M0 18v17M0-35v17" stroke="white" stroke-width="2"/>
+  <path id="spread" d="M-41 0h23M41 0H18M0 18v17M0-35v17" stroke="white" stroke-width="2"/>
   <circle r="4" fill="none" stroke="white" stroke-width="1"/>
  </svg><div id="feedback"></div></div>
  <div id="impact"></div>
@@ -1568,7 +1568,7 @@ function tank(enemy) {
     }
   }
   vehicleTrim(body, turret, enemy);
-  return { body, turret, gun, enemy, modules, surfaces };
+  return { body, turret, gun, enemy, modules, surfaces, label };
 }
 
 // Each vehicle owns its material tints. Damage must not recolor other tanks.
@@ -2031,13 +2031,10 @@ function renderForest(g, ix, iz, level, shades) {
   const lists = pines.map(() => []);
   for (const t of treesIn(ix, iz)) {
     const { x, y, z, height, light } = t;
-    dummy.position.set(x, y, z);
-    dummy.rotation.set(0, t.angle, 0);
-    dummy.scale.setScalar(height);
-    dummy.updateMatrix();
-    lists[t.variant].push([dummy.matrix.clone(), new T.Color(light, light, light)]);
+    const matrix = treeMatrix(t, new T.Matrix4());
+    lists[t.variant].push([matrix, new T.Color(light, light, light), t]);
     if (!level) {
-      dummy.position.y += 0.46;
+      dummy.position.set(x, y + 0.46, z);
       dummy.rotation.set(
         -Math.atan(ground(x, z + 0.5) - ground(x, z - 0.5)),
         0,
@@ -2049,7 +2046,10 @@ function renderForest(g, ix, iz, level, shades) {
     }
   }
   lists.forEach((list, i) => {
-    batch(g, pines[i][0], pineMaterials[0], list, !level);
+    const mesh = batch(g, pines[i][0], pineMaterials[0], list, !level);
+    list.forEach(([matrix, , t], index) => {
+      t.binding = { mesh, index, matrix };
+    });
     if (!level && list.length)
       for (const detail of [1, 2]) {
         const mesh = batch(g, pines[i][detail], pineMaterials[detail], list, false);
@@ -2303,6 +2303,7 @@ function loadTile(ix, iz, level) {
     randLocal = sequence(ix, iz);
   const g = new T.Group(),
     land = terrainMesh(cx, cz, level);
+  const bindings = [...treesIn(ix, iz)];
   g.add(land);
   if (abs(cz) <= 100) {
     const surface = new T.Mesh(waterPlane, water);
@@ -2349,11 +2350,11 @@ function loadTile(ix, iz, level) {
       dummy.updateMatrix();
       stones.push([dummy.matrix.clone()]);
     } else {
-      const house = houseTypes[kind][level ? 1 : 0].clone();
-      house.position.set(x, y - 0.84, z);
-      house.rotation.y = o.angle;
-      if (level) house.children.forEach((m) => (m.castShadow = false));
-      g.add(house);
+      const root = group(g, x, y - 0.84, z);
+      root.rotation.y = o.angle;
+      o.collider.binding = { root, level };
+      bindings.push(o.collider);
+      syncHouse(o.collider);
     }
     if (!level) {
       dummy.position.set(x, y + 0.1, z);
@@ -2397,6 +2398,7 @@ function loadTile(ix, iz, level) {
     sprays: g.userData.sprays,
     dispose() {
       scene.remove(g);
+      for (const o of bindings) o.binding = null;
       land.geometry.dispose();
       for (const mesh of [...g.children]) if (mesh.userData.persistent) g.remove(mesh);
       g.traverse((o) => {
@@ -2639,7 +2641,15 @@ function register(o) {
 }
 for (const o of obstacles) {
   if (o.kind === 'rock') register({ ...o, r: o.r * 1.06 });
-  else register({ ...footprint(o.x, o.z, -o.angle, 5.1, 3.62, 'house'), h: o.h, asset: o.kind });
+  else {
+    o.collider = {
+      ...footprint(o.x, o.z, -o.angle, 5.1, 3.62, 'house'),
+      h: o.h,
+      asset: o.kind,
+      stage: 0,
+    };
+    register(o.collider);
+  }
 }
 for (let i = -10; i <= 10; i++)
   for (let j = -10; j <= 10; j++) for (const t of treesIn(i, j)) register(t);
@@ -2697,6 +2707,12 @@ function makeFence(x) {
   mesh.boundingSphere.radius += 2;
   fences.set(x, { mesh, panels });
 }
+function knockPanel(panel, dx) {
+  panel.down = true;
+  panel.direction = dx > 0 ? -1 : 1;
+  falling.add(panel);
+  refreshRoads(panel);
+}
 function advanceFences(dt) {
   for (const panel of falling) {
     panel.fall = min(1, panel.fall + dt * 3.7);
@@ -2727,7 +2743,9 @@ for (const x of bridgeXs) {
     for (const z of [31, 49, 67])
       register({ kind: 'pole', x: x + end * 11, z: z * end, r: 0.14, h: 10.2 });
 }
+const wrecks = new Set();
 function nearbySolids(x, z, r, visit) {
+  for (const o of wrecks) if (abs(o.x - x) < r + o.r && abs(o.z - z) < r + o.r && visit(o)) return true;
   for (let i = blockAt(x - r); i <= blockAt(x + r); i++)
     for (let j = blockAt(z - r); j <= blockAt(z + r); j++) {
       const bucket = blocks.get(blockId(i, j));
@@ -2816,14 +2834,17 @@ function vehicleContact(u, x, z, angle = u.angle) {
   let hit = null;
   nearbySolids(x, z, a.r, (o) => {
     hit = o.w ? boxContact(a, o) : roundContact(a, o);
-    if (hit && o.kind === 'fence') hit.panel = o;
+    if (hit) hit.object = o;
     return hit;
   });
   if (hit) return hit;
   for (const other of units)
     if (other !== u && other.hp > 0 && abs(x - other.x) < 9 && abs(z - other.z) < 9) {
       hit = boxContact(a, vehicleBox(other));
-      if (hit) return hit;
+      if (hit) {
+        hit.other = other;
+        return hit;
+      }
     }
   return null;
 }
@@ -2845,6 +2866,7 @@ const contactText = {
   rail: '碰到桥栏',
   rock: '碰到岩石',
   vehicle: '碰到车辆',
+  wreck: '碰到残骸',
   fence: '碰到围栏',
   pole: '碰到电杆',
 };
@@ -2852,7 +2874,7 @@ function impact(u, hit, speed) {
   if (!u.enemy) $('alert').textContent = contactText[hit.kind];
   if (speed < 1.6 || clock < u.bumpUntil || distance(u, player) > 65) return;
   u.bumpUntil = clock + 0.38;
-  const metal = hit.kind === 'rail' || hit.kind === 'vehicle';
+  const metal = ['rail', 'vehicle', 'wreck'].includes(hit.kind);
   const d = min(
     hullWidth / max(0.001, abs(hit.nx * cos(u.angle) + hit.nz * sin(u.angle))),
     hullLength / max(0.001, abs(hit.nx * sin(u.angle) - hit.nz * cos(u.angle))),
@@ -2868,15 +2890,17 @@ function moveVehicle(u, travel) {
     vz = (-cos(u.angle) * travel) / steps;
   for (let i = 0; i < steps; i++) {
     let hit = vehicleContact(u, u.x + vx, u.z + vz);
-    while (hit?.panel && abs(u.speed) > 1.65) {
-      const panel = hit.panel;
-      panel.down = true;
-      panel.direction = Math.sign(u.x - panel.x) || 1;
-      falling.add(panel);
-      impact(u, hit, abs(u.speed));
-      u.speed *= 0.9;
-      vx *= 0.9;
-      vz *= 0.9;
+    while (hit && (hit.kind === 'fence' || hit.kind === 'tree')) {
+      const speed = abs((u.speed * (vx * hit.nx + vz * hit.nz)) / hypot(vx, vz));
+      const tree = hit.kind === 'tree';
+      if (speed < (tree ? 3.6 + hit.object.r * 4 : 1.65)) break;
+      if (tree) topple(hit.object, vx, vz);
+      else knockPanel(hit.object, vx);
+      impact(u, hit, speed);
+      const factor = tree ? 0.58 : 0.9;
+      u.speed *= factor;
+      vx *= factor;
+      vz *= factor;
       hit = vehicleContact(u, u.x + vx, u.z + vz);
     }
     if (hit) {
@@ -2892,7 +2916,20 @@ function moveVehicle(u, travel) {
       u.z += vz * lo;
       const dot = vx * hit.nx + vz * hit.nz,
         normalSpeed = abs(dot) / hypot(vx, vz);
-      impact(u, hit, normalSpeed * abs(u.speed));
+      const speed = normalSpeed * abs(u.speed);
+      impact(u, hit, speed);
+      if (hit.kind === 'house' && speed >= 4.1 && clock >= u.wallUntil) {
+        u.wallUntil = clock + 0.6;
+        const wall = hit.object;
+        damageHouse(wall, new V(u.x - hit.nx * 3, ground(u.x, u.z) + 1, u.z - hit.nz * 3));
+        if (!u.enemy) $('alert').textContent = ['', '屋顶受损', '墙体坍塌', '建筑倒塌'][wall.stage];
+        u.speed = 0;
+        break;
+      }
+      if (hit.other || hit.kind === 'wreck') {
+        ram(u, hit, speed);
+        if (!u.hp || !mobility(u)) break;
+      }
       const tangent = Math.sqrt(max(0, 1 - normalSpeed ** 2));
       if (tangent < 0.25 || dot >= 0) {
         u.speed = 0;
@@ -2951,28 +2988,41 @@ function cameraLimit(p, dx, dz, lift) {
 
 // Ray tests use the actual gaps between bridge beams, roof shapes and fence
 // boards. Reuse one local-space mesh per design, including for unloaded tiles.
+const treeRayMeshes = pines.map(([core]) => new T.Mesh(core, pineMaterials[0]));
 const sceneryRay = new T.Raycaster(),
   upAxis = new V(0, 1, 0);
-function sceneRange(from, dir, limit) {
-  let d = limit;
+function sceneRange(from, dir, limit, result) {
+  let d = limit,
+    nearest = null,
+    candidate;
+  function accept(t) {
+    if (t >= 0 && t <= d) {
+      d = t;
+      nearest = candidate;
+    }
+  }
   const seen = new Set();
   function cast(asset, x, y, z, angle) {
     sceneryRay.ray.origin.set(from.x - x, from.y - y, from.z - z).applyAxisAngle(upAxis, angle);
     sceneryRay.ray.direction.copy(dir).applyAxisAngle(upAxis, angle);
     sceneryRay.far = d;
     const first = sceneryRay.intersectObject(asset, true)[0];
-    if (first) d = min(d, first.distance);
+    if (first) accept(first.distance);
   }
   function visit(o) {
     if (seen.has(o)) return;
     seen.add(o);
-    if (o.kind === 'rail') {
+    candidate = o;
+    if (o.kind === 'wreck') {
+      const c = contactWith(o.unit, from, dir, d);
+      if (c) accept(c.distance);
+    } else if (o.kind === 'rail') {
       if (!seen.has(o.bridge)) {
         seen.add(o.bridge);
         cast(bridgeAsset, o.bridge, 0, 0, 0);
       }
     } else if (o.kind === 'house')
-      cast(houseTypes[o.asset][0], o.x, ground(o.x, o.z) - 0.84, o.z, atan2(o.s, o.c));
+      cast(houseAsset(o, 0), o.x, ground(o.x, o.z) - 0.84, o.z, atan2(o.s, o.c));
     else if (o.kind === 'fence') cast(panelAsset, o.x, o.base, o.z, o.end < 0 ? pi : 0);
     else if (o.kind === 'pole') {
       const center = crossing(o.x),
@@ -2982,6 +3032,15 @@ function sceneRange(from, dir, limit) {
         cast(approachAsset, center, 1.5, 0, o.z < 0 ? pi : 0);
       }
     } else {
+      if (result && o.kind === 'tree') {
+        const mesh = treeRayMeshes[o.variant];
+        treeMatrix(o, mesh.matrixWorld);
+        sceneryRay.set(from, dir);
+        sceneryRay.far = d;
+        const first = sceneryRay.intersectObject(mesh, false)[0];
+        if (first) accept(first.distance);
+        return;
+      }
       const dx = o.x - from.x,
         dz = o.z - from.z;
       const along = dx * dir.x + dz * dir.z,
@@ -2989,18 +3048,460 @@ function sceneRange(from, dir, limit) {
         det = o.r ** 2 * flat - (dx * dir.z - dz * dir.x) ** 2;
       if (det < 0 || flat < 1e-9) return;
       const t = (along - Math.sqrt(det)) / flat;
-      if (t > 0 && t < d && from.y + t * dir.y < o.h) d = t;
+      if (t > 0 && t <= d && from.y + t * dir.y < o.h) accept(t);
     }
   }
   // A box of radius 7 around each sample covers the segment and roof overhang.
-  for (let i = 0; i < d + 5; i += 10) nearbySolids(from.x + dir.x * i, from.z + dir.z * i, 7, visit);
+  for (let i = 0; i < d + 5; i += 10)
+    nearbySolids(from.x + dir.x * i, from.z + dir.z * i, result ? 10 : 7, visit);
+  if (result) result.object = nearest;
   return d;
 }
 
 </script>
 <script>
 'use strict';
-initializeRoutes();
+
+// Keep simulation state on world records. A streamed tile only holds bindings
+// to its current meshes, so leaving an area cannot restore a destroyed object.
+const altered = new Set(),
+  movingTrees = new Set(),
+  debris = [];
+function refreshRoads(o) {
+  for (let dx = -3; dx <= 3; dx++)
+    for (let dz = -3; dz <= 3; dz++) {
+      const i = cellAt(o.x + dx * navStep, o.z + dz * navStep);
+      solid[i] = Number(terrainBlocked(cellX(i), cellZ(i), 3.95));
+    }
+  navGoal = -1;
+}
+function treeMatrix(t, matrix) {
+  const k = t.fall || 0;
+  dummy.position.set(t.x, t.y + k * (0.38 + t.r), t.z);
+  dummy.rotation.set(0, t.angle, 0);
+  if (k) dummy.quaternion.premultiply(new T.Quaternion().setFromAxisAngle(t.axis, t.tilt * k));
+  dummy.scale.setScalar(t.height);
+  dummy.updateMatrix();
+  matrix.copy(dummy.matrix);
+  // Settle soft branches into the grass without changing the trunk length.
+  const flatten = 1 - 0.48 * smooth(0.68, 1, k);
+  for (const i of [1, 5, 9]) matrix.elements[i] *= flatten;
+  return matrix;
+}
+function syncTree(t) {
+  if (!t.binding) return;
+  const { mesh, index, matrix } = t.binding;
+  mesh.setMatrixAt(index, treeMatrix(t, matrix));
+  mesh.instanceMatrix.needsUpdate = true;
+  mesh.boundingSphere = null;
+  lastWoodX = Infinity;
+}
+function topple(t, dx, dz) {
+  if (t.down) return;
+  const length = hypot(dx, dz) || 1;
+  dx /= length;
+  dz /= length;
+  if (!dx && !dz) dz = 1;
+  t.down = true;
+  t.axis = new V(dz, 0, -dx);
+  t.elapsed = 0;
+  t.duration = 0.64 + t.height * 0.029;
+  const run = t.height * 0.72,
+    rise = ground(t.x + dx * run, t.z + dz * run) - ground(t.x, t.z);
+  t.tilt = pi / 2 - clamp(atan2(rise, run * 0.52), -0.45, 0.45);
+  movingTrees.add(t);
+  altered.add(t);
+  refreshRoads(t);
+  fragments(t, 6, 0x795137, 1);
+}
+function advanceTrees(dt) {
+  for (const t of movingTrees) {
+    t.elapsed += dt;
+    const s = min(1, t.elapsed / t.duration);
+    t.fall = s * s * (1 + 0.4 * (1 - s));
+    syncTree(t);
+    if (s >= 1) {
+      movingTrees.delete(t);
+      if (distance(t, player) < 85)
+        for (let j = 1; j <= 5; j++) {
+          const reach = t.height * j * 0.16;
+          const x = t.x - t.axis.z * reach,
+            z = t.z + t.axis.x * reach;
+          puff(new V(x, ground(x, z) + 0.35, z), 0x8b845c, 2.6, 0.85, 0.44);
+        }
+    }
+  }
+}
+
+// Three persistent ruin meshes per roof colour, shared across the map.
+// Wall courses, exposed roof beams and fragments replace each lost storey.
+function ruin(stage, roof) {
+  const g = new T.Group(),
+    roll = sequence(47, stage),
+    wood = 0x523828;
+  const brick = [0x8a543b, 0xa36c4e, 0x865541, 0x6c4936];
+  const pick = () => brick[Math.floor(roll(0, 4))];
+  const last = stage === 3;
+  box(g, 0x827970, 0, 0.52, 0, 10.16, last ? 0.85 : 1.33, 7.1, stone);
+  if (!last) {
+    const full = stage === 1;
+    // A charred interior and broken courses leave genuine openings in the walls.
+    box(g, 0x43372a, 0, 1.12, 0, 9.8, 0.19, 6.91);
+    for (const side of [-1, 1]) {
+      for (let i = -4; i <= 4; i++) {
+        const height = full ? 4.28 : clamp(2.15 - i * 0.36 + roll(-0.44, 0.8), 0.52, 3.65);
+        const x = i * 1.11;
+        const opening = full ? i === 2 || (side === -1 && i === 3) : side === 1 && i > 0;
+        const h = opening ? height * 0.26 : height;
+        box(g, 0xd3b796, x, 1.09 + h / 2, side * 3.4, 1.11, h, 0.26, plaster);
+        if (!full || opening)
+          for (const k of [-1, 1])
+            box(
+              g,
+              pick(),
+              x + k * 0.26,
+              1.1 + h + roll(0.03, 0.14),
+              side * 3.4,
+              0.5,
+              roll(0.13, 0.38),
+              0.31,
+            ).rotation.z = roll(-0.18, 0.18);
+        if (i % 2 === 0 && !opening)
+          for (const y of [2.12, 4.04]) {
+            if (y + 0.5 > h + 1.09) continue;
+            box(g, wood, x, y, side * 3.55, 1, 1.28, 0.12);
+            box(g, 0x1c2427, x, y, side * 3.63, 0.81, 1.09, 0.09);
+            box(g, 0x947050, x, y, side * 3.69, 0.052, 1.1, 0.05).rotation.z = roll(-0.36, 0.36);
+            box(g, wood, x, y - 0.67, side * 3.65, 1.17, 0.12, 0.31);
+          }
+      }
+      for (let i = -3; i <= 3; i++) {
+        const h = full ? 4.28 : side === 1 ? roll(0.1, 0.74) : roll(2.6, 3.6);
+        box(g, 0xc3ad8c, side * 4.94, 1.09 + h / 2, i, 0.26, h, 1, plaster);
+        if (full)
+          box(g, wood, side * 4.94, 5.37 + (3.5 - abs(i)) * 0.29, i, 0.24, (3.5 - abs(i)) * 0.58, 1);
+      }
+      const roofSpan = full ? (side === 1 ? 6.05 : 7.2) : 2.18;
+      const x = -5.56 + roofSpan * 0.5;
+      const y = full ? 6.32 : 4.25;
+      box(g, roof, x, y, side * 2, roofSpan, 0.22, 4.85, plaster).rotation.set(
+        side * 0.54,
+        0,
+        full ? 0 : -0.47,
+      );
+      for (let i = -5; i <= 4; i++) {
+        if (!full && i > -2) break;
+        const fallen = !full || i > (side === 1 ? 0 : 1);
+        const beam = box(
+          g,
+          wood,
+          i,
+          fallen ? y - roll(0.5, 1.87) : y - 0.22,
+          side * 1.93,
+          0.17,
+          0.21,
+          4.7,
+        );
+        beam.rotation.set(side * (fallen ? roll(0.48, 1.05) : 0.54), fallen ? roll(-0.2, 0.2) : 0, 0);
+      }
+      if (full) {
+        box(g, 0x443127, -1.84, 3.05, side * 3.57, 6.18, 0.18, 0.18);
+        box(g, 0x513522, 2.8, 2.74, side * 3.64, 3.48, 0.16, 0.22).rotation.z = 0.41;
+        box(g, wood, 1.6, 4.23, side * 3.31, 0.23, 3.19, 0.18).rotation.z = 0.25;
+        box(g, roof, 3.99, 5.86, side * 1.59, 2.47, 0.26, 4.31, plaster).rotation.set(
+          side * 0.82,
+          0.21,
+          -0.2,
+        );
+      } else {
+        box(g, wood, 1.35, 2.01, side * 2.32, 5.76, 0.25, 0.27).rotation.set(0.42, 0.31, -0.29);
+        box(g, roof, 1.87, 1.88, side * 1.41, 4, 0.23, 3.2, plaster).rotation.set(
+          side * 0.37,
+          0.1,
+          -0.26,
+        );
+      }
+    }
+    if (full) {
+      box(g, roof, 2.46, 4.99, -2.43, 1.9, 0.2, 3.59, plaster).rotation.set(-0.65, -0.24, -1.05);
+      box(g, wood, -0.8, 7.61, 0, 9.8, 0.24, 0.22);
+      box(g, 0x875a48, 3, 6.89, 0.52, 0.85, 1.93, 0.87, stone).rotation.z = -0.29;
+    }
+  }
+  for (let i = 0; i < stage * 49; i++) {
+    const x = roll(-5.52, 5.52),
+      z = roll(-3.96, 3.96);
+    const size = roll(0.3, 1.2);
+    const chunk = box(
+      g,
+      i % 4 === 0 ? 0xa89578 : pick(),
+      x,
+      0.92 + roll(0, last ? 0.18 : 0.45),
+      z,
+      size,
+      roll(0.15, 0.41),
+      size * 0.62,
+    );
+    chunk.rotation.set(roll(-0.42, 0.42), roll(0, pi), roll(-0.46, 0.46));
+  }
+  for (let i = 0; i < stage * 4; i++) {
+    const plank = box(g, wood, roll(-4, 4), last ? 1.12 : 1.52, roll(-3, 3), roll(1.5, 3.7), 0.14, 0.23);
+    plank.rotation.set(0.12, roll(0, pi), roll(-0.12, 0.12));
+  }
+  bake(g);
+  return g;
+}
+const ruins = { red: [], slate: [] };
+function houseAsset(o, level) {
+  if (!o.stage) return houseTypes[o.asset][level ? 1 : 0];
+  return (ruins[o.asset][o.stage] ??= ruin(o.stage, o.asset === 'red' ? 0xb86445 : 0x616a74));
+}
+function syncHouse(o) {
+  if (!o.binding) return;
+  const { root, level } = o.binding;
+  root.clear();
+  // The final rubble mat follows the local hillside instead of floating on the downhill edge.
+  root.rotation.set(0, -atan2(o.s, o.c), 0);
+  if (o.down) {
+    const slopeX = (ground(o.x + 4, o.z) - ground(o.x - 4, o.z)) / 8;
+    const slopeZ = (ground(o.x, o.z + 4) - ground(o.x, o.z - 4)) / 8;
+    root.rotation.set(-Math.atan(slopeZ), 0, Math.atan(slopeX));
+    root.rotateY(-atan2(o.s, o.c));
+  }
+  const model = houseAsset(o, level).clone();
+  if (level) model.children.forEach((m) => (m.castShadow = false));
+  root.add(model);
+}
+function damageHouse(o, point) {
+  if (o.down) return;
+  o.stage = (o.stage || 0) + 1;
+  o.down = o.stage === 3;
+  o.h = ground(o.x, o.z) + [7, 6.9, 5, 0.5][o.stage];
+  altered.add(o);
+  syncHouse(o);
+  if (o.down) refreshRoads(o);
+  if (distance(o, player) > 95) return;
+  // Give the displaced roof panels independent pivots. The large sections
+  // fold under their own weight before the smaller fragments hit the ground.
+  for (const side of [-1, 1]) {
+    const span = [0, 4.38, 4.08, 2.15][o.stage];
+    const height = [0, 6.34, 6.2, 4.2][o.stage];
+    const x = [0, 3.34, -1.38, -4.36][o.stage];
+    const m = new T.Mesh(cube, slabMaterial[o.asset]);
+    m.scale.set(span, 0.25, 4.64);
+    m.castShadow = m.receiveShadow = true;
+    scene.add(m);
+    const start = new V(o.x + o.c * x, ground(o.x, o.z) - 0.84 + height, o.z + o.s * x);
+    const angle = -atan2(o.s, o.c);
+    m.position.copy(start);
+    m.rotation.set(side * 0.54, angle, 0, 'YXZ');
+    m.translateZ(side * 2.35);
+    m.position.y = start.y;
+    debris.push({ m, slab: true, age: 0, side, angle, start: m.position.clone() });
+  }
+  fragments(point, 11, 0xa96d4b, 1.5);
+  // Separate roof sections and masonry tumble while the new walls settle.
+  for (let j = 0; j < 6 + o.stage * 3; j++) {
+    const x = rand(-4.6, 4.6),
+      z = rand(-3.2, 3.2);
+    const pos = new V(
+      o.x + x * o.c - z * o.s,
+      ground(o.x, o.z) + (o.stage === 3 ? 3.3 : 5.8) + rand(-1, 0.75),
+      o.z + x * o.s + z * o.c,
+    );
+    const part = fragment(pos, j % 3 === 0 ? 0x493020 : o.asset === 'red' ? 0x92462e : 0x585762);
+    if (!part) break;
+    part.m.scale.set(rand(1, 2.7), 0.19, j % 3 === 0 ? 0.18 : rand(0.53, 1.56));
+    part.velocity.y = rand(-1, 1);
+    part.velocity.x *= 0.52;
+    part.velocity.z *= 0.52;
+    part.m.rotation.set(z > 0 ? 0.54 : -0.54, -atan2(o.s, o.c), rand(-0.4, 0.4));
+  }
+  for (let j = 0; j < o.stage * 4; j++) {
+    const p = new V(o.x + rand(-5, 5), ground(o.x, o.z) + rand(0.1, 2.5), o.z + rand(-4, 4));
+    puff(p, 0xb19a82, rand(3, 6), rand(1.2, 2.3), 0.7);
+  }
+  boom(0.23 * o.stage);
+}
+const slabMaterial = {
+  red: new T.MeshLambertMaterial({ color: 0x95482b }),
+  slate: new T.MeshLambertMaterial({ color: 0x414445 }),
+};
+const fragmentMaterials = new Map();
+function fragment(pos, color) {
+  if (debris.length >= 100) return;
+  if (!fragmentMaterials.has(color)) fragmentMaterials.set(color, new T.MeshLambertMaterial({ color }));
+  const m = new T.Mesh(cube, fragmentMaterials.get(color));
+  m.position.copy(pos);
+  m.castShadow = true;
+  scene.add(m);
+  const f = {
+    m,
+    velocity: new V(rand(-3.6, 3.6), rand(2, 6), rand(-3.6, 3.6)),
+    spin: rand(-6, 6),
+    age: 0,
+  };
+  debris.push(f);
+  return f;
+}
+function fragments(point, n, color, size) {
+  if (distance(player, point) > 95) return;
+  const y = point.y ?? ground(point.x, point.z);
+  const origin = new V(point.x, max(ground(point.x, point.z) + 0.6, y), point.z);
+  for (let j = 0; j < n; j++) {
+    const f = fragment(origin, color);
+    if (!f) break;
+    f.m.scale.set(rand(0.13, 0.46) * size, 0.12 * size, rand(0.08, 0.22) * size);
+  }
+  puff(origin, 0xb69a75, 2 * size, 0.76, 0.6);
+}
+function advanceDebris(dt) {
+  for (let i = debris.length - 1; i >= 0; i--) {
+    const f = debris[i],
+      p = f.m.position;
+    f.age += dt;
+    if (f.slab) {
+      const s = min(1, f.age / 0.92);
+      const tilt = f.side * (0.54 + 1.3 * s * s);
+      f.m.rotation.set(tilt, f.angle + s * 0.14, f.side * s * 0.52, 'YXZ');
+      p.copy(f.start);
+      p.y += (ground(p.x, p.z) - f.start.y - 0.24) * s * s;
+      if (s > 0.74) f.m.scale.multiplyScalar(Math.exp(-dt * 9));
+      if (s === 1) {
+        scene.remove(f.m);
+        debris.splice(i, 1);
+      }
+      continue;
+    }
+    f.velocity.y -= 15 * dt;
+    p.addScaledVector(f.velocity, dt);
+    const floor = ground(p.x, p.z) + 0.1;
+    if (p.y < floor) {
+      p.y = floor;
+      f.velocity.multiplyScalar(0.49);
+      f.velocity.y *= -0.52;
+      f.spin *= 0.45;
+    }
+    f.m.rotation.x += f.spin * dt;
+    f.m.rotation.z += f.spin * 0.64 * dt;
+    if (f.age > 1.36) f.m.scale.multiplyScalar(Math.exp(-6 * dt));
+    if (f.age > 2) {
+      scene.remove(f.m);
+      debris.splice(i, 1);
+    }
+  }
+}
+function resetDestruction() {
+  for (const o of altered) {
+    o.down = false;
+    if (o.kind === 'tree') {
+      o.fall = 0;
+      syncTree(o);
+    } else {
+      o.stage = 0;
+      o.h = ground(o.x, o.z) + 7;
+      syncHouse(o);
+    }
+  }
+  movingTrees.clear();
+  altered.clear();
+  for (const f of debris) scene.remove(f.m);
+  debris.length = 0;
+}
+
+// A wreck keeps the original mesh hierarchy (including the collision surfaces).
+// Swap only this unit's materials so burnt paint and extinguished lights reset together.
+const burntMetal = new T.MeshPhongMaterial({
+  color: 0x786859,
+  vertexColors: true,
+  map: soil,
+  shininess: 5,
+  specular: 0x454140,
+});
+burntMetal.onBeforeCompile = (s) => {
+  s.fragmentShader = s.fragmentShader.replace(
+    '#include <color_fragment>',
+    `
+    #include <color_fragment>
+    float ash=texture2D(map,vMapUv*.26).g;
+    float grime=texture2D(map,vMapUv*1.91).r;
+    vec3 charcoal=vec3(.021,.022,.023)+vec3(.073,.067,.055)*smoothstep(.16,.47,ash);
+    diffuseColor.rgb=mix(charcoal,diffuseColor.rgb,.43)*(.47+grime*1.84);
+  `,
+  );
+};
+function wreckVehicle(u) {
+  if (u.wreck) return;
+  u.speed = u.kick = 0;
+  if (!u.enemy) return;
+  for (const id of zoneIDs) showDamage(u, id, 3);
+  u.originals = new Map();
+  u.body.traverse((m) => {
+    if (m.isMesh && !m.material.transparent) {
+      u.originals.set(m, m.material);
+      m.material = burntMetal;
+    }
+  });
+  u.label.visible = false;
+  u.turret.rotation.z = 0.15;
+  u.turret.position.y = 1.49;
+  u.turret.position.x = 0.22;
+  u.gun.rotation.x = 0.09;
+  u.burnTime = 0;
+  u.nextSmoke = 0;
+  u.wreck = { ...vehicleBox(u), kind: 'wreck', unit: u, h: ground(u.x, u.z) + 2.96 };
+  wrecks.add(u.wreck);
+  refreshRoads(u);
+  u.marker.hidden = true;
+}
+function restoreVehicle(u) {
+  if (!u.wreck) return;
+  for (const [mesh, material] of u.originals) mesh.material = material;
+  u.originals.clear();
+  u.label.visible = true;
+  u.turret.rotation.z = 0;
+  u.turret.position.set(0, 1.72, -0.32);
+  u.gun.rotation.x = 0;
+  u.wreck = null;
+}
+function wreckSmoke(u, dt) {
+  u.burnTime += dt;
+  if (u.burnTime > 42 || distance(player, u) > 115) return;
+  if (u.burnTime >= u.nextSmoke) {
+    u.nextSmoke = u.burnTime + (u.burnTime < 9 ? 0.15 : 0.34);
+    const p = u.body.localToWorld(new V(rand(-0.65, 0.65), 1.68, rand(0.75, 2.7)));
+    puff(p, 0x282524, 3.35, 2.6, 0.78 * (1 - u.burnTime / 45));
+    if (u.burnTime < 10) {
+      const fire = p.clone();
+      fire.y += 0.35;
+      puff(fire, 0xff761a, 1.8, 0.5, 0.95, true);
+      puff(fire, 0xffcf46, 0.81, 0.34, 1, true);
+    }
+  }
+}
+function ram(u, hit, speed) {
+  const v = hit.other;
+  const closing = speed + (v ? v.speed * (sin(v.angle) * hit.nx - cos(v.angle) * hit.nz) : 0);
+  if (closing < 3.1 || clock < u.ramUntil || (v && clock < v.ramUntil)) return;
+  const loss = Math.round(clamp((closing - 2) * 1.45, 2, 32));
+  function dent(unit, nx, nz) {
+    unit.ramUntil = clock + 0.8;
+    const side = nx * cos(unit.angle) + nz * sin(unit.angle);
+    const zone = abs(side) > 0.72 ? (side > 0 ? 'right' : 'left') : 'hull';
+    applyHit(unit, zone, loss, u === player || v === player);
+    if (!unit.hp) explode(unit.body.position, true);
+  }
+  dent(u, -hit.nx, -hit.nz);
+  if (v) {
+    dent(v, hit.nx, hit.nz);
+    v.speed = 0;
+  }
+  if (distance(player, u) < 60) boom(0.26);
+}
+
+</script>
+<script>
+'use strict';
 const player = tank(false),
   foes = Array.from({ length: 8 }, () => tank(true)),
   units = [player, ...foes];
@@ -3076,24 +3577,36 @@ function resetArmor(u) {
     showDamage(u, id, 0);
   }
 }
-function applyHit(u, id) {
+function applyHit(u, id, collisionLoss = 0, notify = true) {
+  if (!u.hp) return;
   const zone = zones[id],
     before = u.wear[id];
   const absorbed = (zone.shield * (3 - before)) / 3;
-  const lost = Math.round((u.enemy ? 44 : 14) * (1 - absorbed));
+  const lost = min(
+    u.hp,
+    Math.max(
+      1,
+      Math.round(
+        collisionLoss ? collisionLoss * (1 - absorbed * 0.45) : (u.enemy ? 44 : 14) * (1 - absorbed),
+      ),
+    ),
+  );
   u.hp = max(0, u.hp - lost);
   const stage = (u.wear[id] = min(3, before + 1));
   showDamage(u, id, stage);
   if (!mobility(u)) u.speed = 0;
-  if (!u.hp) u.body.visible = false;
+  if (!u.hp) wreckVehicle(u);
   const state = stage === 3 ? zone.failure : ['', '轻损', '重损'][stage];
   if (u.enemy) {
-    $('feedback').textContent = u.hp ? zone.name + state + '  −' + lost : '击毁 +1';
+    if (!notify) return;
+    $('feedback').textContent = u.hp
+      ? (collisionLoss ? '撞击 · ' : '') + zone.name + state + '  −' + lost
+      : '击毁 +1';
     noticeTime = clock + 1.35;
   } else {
     // Keep the exterior hidden while looking through the scope, even on taking damage.
     damage = 1;
-    $('warning').textContent = zone.name + state + '　耐久 −' + lost;
+    $('warning').textContent = (collisionLoss ? '撞击 · ' : '') + zone.name + state + '　耐久 −' + lost;
     warningUntil = clock + 2;
   }
 }
@@ -3136,6 +3649,7 @@ function contactWith(u, from, dir, limit) {
 }
 
 function smoke(u, dt) {
+  if (u.wreck) return wreckSmoke(u, dt);
   if (!u.hp || (!u.enemy && scoped)) return;
   for (const id of zoneIDs) {
     const stage = u.wear[id];
@@ -3188,7 +3702,14 @@ function reset() {
   rounds.length = particles.length = 0;
   clearPrints();
   resetFences();
-  units.forEach((u) => (u.hp = 0));
+  resetDestruction();
+  wrecks.clear();
+  initializeRoutes();
+  navGoal = -1;
+  for (const u of units) {
+    restoreVehicle(u);
+    u.hp = 0;
+  }
   [
     [0, 57, 0],
     [-14, -44, 2.8],
@@ -3217,6 +3738,10 @@ function reset() {
       nextRoute: 0,
       orbit: 1,
       bumpUntil: 0,
+      wallUntil: 0,
+      ramUntil: 0,
+      bloom: 0,
+      throttle: 0,
       reverseUntil: 0,
       stuck: 0,
       hp: 100,
@@ -3420,6 +3945,25 @@ document.addEventListener('mousemove', (e) => {
   limitView();
   aimTime = clock;
 });
+// Build up drive torque gradually. Reversing has a braking phase before
+// the opposite direction can engage, including for computer-controlled vehicles.
+function accelerate(u, target, dt) {
+  const power = mobility(u);
+  if (!power || !u.hp) {
+    u.speed = u.throttle = 0;
+    return;
+  }
+  const reversing = target * u.speed < 0;
+  const slowing = reversing || abs(target) < abs(u.speed);
+  if (reversing) target = 0;
+  u.throttle = slowing || !target ? 0 : min(1, u.throttle + dt * 1.75);
+  const rate = slowing
+    ? reversing
+      ? 10
+      : 6.8
+    : power * (1.3 + 3.55 * u.throttle) * (1 - (0.36 * abs(u.speed)) / 13);
+  u.speed += clamp(target - u.speed, -dt * rate, dt * rate);
+}
 function drive(u, dt) {
   moveVehicle(u, u.speed * dt);
   updateTreads(u);
@@ -3439,8 +3983,7 @@ function steer(dt) {
   if (!scoped && clock - aimTime > 0.25) yaw += turn;
   if (!scoped && clock - aimTime > 1.1 && key('W') && !turn && abs(wrap(p.angle - yaw)) < 0.55)
     yaw += wrap(p.angle - yaw) * (1 - Math.exp(-1.45 * dt));
-  p.speed += ((key('W') * 13 - key('S') * 8) * movement - p.speed) * (1 - Math.exp(-dt * 3));
-  if (!movement) p.speed = 0;
+  accelerate(p, (key('W') * 13 - key('S') * 8) * movement, dt);
   $('alert').textContent = max(abs(p.x), abs(p.z)) > 970 ? '接近战区边界' : '';
   const oldX = p.x,
     oldZ = p.z,
@@ -3467,7 +4010,6 @@ function steer(dt) {
   }
   camera.updateMatrixWorld();
   sky.position.copy(camera.position);
-  updateForest(camera.position);
 
   const crossY = (scoped ? 0 : 0.18) + ride * (scoped ? 2.8 : 2.1);
   $('sight').style.top = (1 - crossY) * 50 + '%';
@@ -3557,11 +4099,12 @@ function enemyAI(u, dt, i) {
   const backing = clock < u.reverseUntil;
   const turn = backing ? 0 : turnVehicle(u, movement * clamp(angleError, -dt * 0.95, dt * 0.95));
   const cruise = d > 175 ? 6.8 : 3.3;
-  u.speed =
+  const requestedSpeed =
     clock < 4
       ? 0
       : movement *
         (backing ? -3.6 : cruise * (follow ? max(0, cos(min(pi, abs(angleError) * 1.55))) : 1));
+  accelerate(u, requestedSpeed, dt);
   const oldX = u.x,
     oldZ = u.z;
   drive(u, dt);
@@ -3581,7 +4124,7 @@ function enemyAI(u, dt, i) {
     }
   } else u.stuck = 0;
   pose(u);
-  if (d < 90 && !u.wait && u.wear.gun < 3 && abs(wrap(wanted - u.bearing)) < 0.12) {
+  if (u.hp && player.hp && d < 90 && !u.wait && u.wear.gun < 3 && abs(wrap(wanted - u.bearing)) < 0.12) {
     const target = player.body.position.clone();
     target.y += rand(0.45, 2.7);
     const from = u.body.position.clone();
@@ -3627,6 +4170,14 @@ function removeEffect(e) {
   scene.remove(e.m);
   if (e.m.isSprite) e.m.material.dispose();
 }
+const streakGeometry = new T.CylinderGeometry(0.018, 0.069, 1, 6).translate(0, 0.5, 0);
+const streakMaterial = new T.MeshBasicMaterial({
+  color: 0xffb84d,
+  transparent: true,
+  opacity: 0.75,
+  depthWrite: false,
+  blending: T.AdditiveBlending,
+});
 function shoot(u, target) {
   if (!u.hp || u.wear.gun === 3 || u.wait > 0) return;
   u.wait = u.enemy ? rand(5.5, 8) : cooldown;
@@ -3637,7 +4188,12 @@ function shoot(u, target) {
   m.position.copy(from);
   scene.add(m);
   const dir = u.enemy ? target.clone().sub(from).normalize() : gunAxis.clone();
-  rounds.push({ m, dir, u, left: trace(from, dir, 245) });
+  const velocity = scatterShot(u, dir).multiplyScalar(u.enemy ? 64 : 112);
+  const trail = new T.Mesh(streakGeometry, streakMaterial);
+  trail.visible = false;
+  m.add(trail);
+  rounds.push({ m, velocity, u, left: 245, trail });
+  u.bloom = min(1.6, u.bloom + 1);
   puff(tip, 0xff9e24, 5, 0.16, 1, true);
   puff(tip, 0xffe3a0, 3, 0.11, 1, true);
   puff(tip, 0xada59a, 3, 0.69, 0.55);
@@ -3656,7 +4212,93 @@ function explode(p, big) {
     puff(pos, 0x3a3934, big ? 6 : 3, rand(0.65, 2), 0.82);
   }
 }
+// Arcade flight is integrated in short swept segments, with the nearest
+// scenery, terrain or vehicle contact winning each segment.
+const shellDrop = 3.25;
+function shotSpread(u) {
+  return 0.0016 + 0.008 * u.bloom + (0.0025 * abs(u.speed)) / 13;
+}
+function scatterShot(u, dir) {
+  const a = rand(0, 2 * pi),
+    r = Math.sqrt(rand()) * shotSpread(u);
+  const horizontal = new V().crossVectors(dir, upAxis).normalize();
+  const vertical = new V().crossVectors(horizontal, dir);
+  return dir
+    .addScaledVector(horizontal, cos(a) * r)
+    .addScaledVector(vertical, sin(a) * r + 0.0018 * u.bloom)
+    .normalize();
+}
+function advanceRound(r, dt) {
+  const p = r.m.position;
+  while (dt > 1e-8) {
+    const h = min(dt, 1 / 45);
+    dt -= h;
+    const delta = r.velocity.clone().multiplyScalar(h);
+    delta.y -= 0.5 * shellDrop * h * h;
+    r.velocity.y -= shellDrop * h;
+    const length = min(r.left, delta.length()),
+      dir = delta.normalize(),
+      result = {};
+    let d = sceneRange(p, dir, length, result);
+    let vehicle = null,
+      zone = null;
+    for (const u of units) {
+      if (!u.hp || u.enemy === r.u.enemy) continue;
+      const contact = contactWith(u, p, dir, d);
+      if (contact) {
+        d = contact.distance;
+        vehicle = u;
+        zone = contact.object.userData.module;
+      }
+    }
+    function below(t) {
+      return p.y + dir.y * t <= ground(p.x + t * dir.x, p.z + t * dir.z);
+    }
+    const land = below(d);
+    if (land) {
+      let lo = 0,
+        hi = d;
+      for (let j = 0; j < 7; j++) {
+        const mid = (lo + hi) / 2;
+        if (below(mid)) hi = mid;
+        else lo = mid;
+      }
+      d = hi;
+    }
+    p.addScaledVector(dir, d);
+    r.left -= d;
+    if (!land && !vehicle && !result.object) {
+      if (r.left <= 1e-6) return true;
+      continue;
+    }
+    if (!land) {
+      if (vehicle) applyHit(vehicle, zone);
+      else {
+        const o = result.object;
+        if (o.kind === 'house') damageHouse(o, p);
+        if (o.kind === 'tree') topple(o, dir.x, dir.z);
+        if (o.kind === 'fence') knockPanel(o, dir.x);
+        if (r.u === player && (o.kind === 'tree' || o.kind === 'house')) {
+          $('feedback').textContent =
+            o.kind === 'tree' ? '树木倒伏' : ['', '屋顶受损', '墙体坍塌', '建筑倒塌'][o.stage];
+          noticeTime = clock + 1.16;
+        }
+      }
+    }
+    explode(p, vehicle && !vehicle.hp);
+    return true;
+  }
+  if (r.trail) {
+    r.trail.visible = true;
+    r.trail.scale.y = min(245 - r.left, r.velocity.length() * 0.034);
+    r.trail.quaternion.setFromUnitVectors(upAxis, r.velocity.clone().normalize().negate());
+  }
+  return false;
+}
 function effects(dt) {
+  advanceTrees(dt);
+  updateForest(camera.position);
+  advanceDebris(dt);
   for (const u of units) smoke(u, dt);
   for (let i = particles.length - 1; i >= 0; i--) {
     const e = particles[i];
@@ -3672,35 +4314,15 @@ function effects(dt) {
     e.m.material.opacity = e.opacity * (1 - t);
   }
   for (let i = rounds.length - 1; i >= 0; i--) {
-    const r = rounds[i],
-      p = r.m.position;
-    let step = min(r.left, dt * (r.u.enemy ? 54 : 112)),
-      hit = null,
-      zone = null;
-    for (const u of units) {
-      if (!u.hp || u.enemy === r.u.enemy) continue;
-      const contact = contactWith(u, p, r.dir, step);
-      if (contact) {
-        step = contact.distance;
-        hit = u;
-        zone = contact.object.userData.module;
-      }
-    }
-    p.addScaledVector(r.dir, step);
-    r.left -= step;
-    if (!hit && r.left > 0) {
-      puff(p, 0xffbb44, 0.8, 0.1, 1, true);
+    const r = rounds[i];
+    if (!advanceRound(r, dt)) {
+      puff(r.m.position, 0xffbb44, 0.8, 0.1, 1, true);
       continue;
     }
     removeEffect(r);
     rounds.splice(i, 1);
-    if (hit) applyHit(hit, zone);
-    explode(p, hit && !hit.hp);
-    if (!player.hp || !foes.some((e) => e.hp)) {
-      stop(player.hp ? 'victory' : 'defeat');
-      break;
-    }
   }
+  if (mode === 'play' && (!player.hp || !foes.some((e) => e.hp))) stop(player.hp ? 'victory' : 'defeat');
 }
 const compass = $('compass').getContext('2d'),
   radar = $('radar').getContext('2d');
@@ -3902,6 +4524,7 @@ function hud() {
   $('health').style.backgroundColor = player.hp > 30 ? '' : '#ff6044';
   $('speed').textContent = Math.round(abs(player.speed) * 3.6);
   armorHud();
+  $('spread').setAttribute('transform', 'scale(' + (1 + (shotSpread(player) - 0.0016) * 17) + ')');
   $('reload').style.strokeDashoffset = (157.1 * player.wait) / cooldown;
   $('damage').style.opacity = damage;
   if (clock > noticeTime) $('feedback').textContent = '';
@@ -3957,7 +4580,10 @@ function loop(now) {
   damage *= Math.exp(-3 * dt);
   flash.intensity *= Math.exp(-24 * dt);
   for (const u of units) {
-    if (active) u.wait = max(0, u.wait - dt);
+    if (active) {
+      u.wait = max(0, u.wait - dt);
+      u.bloom *= Math.exp(-0.77 * dt);
+    }
     u.kick *= Math.exp(-6 * dt);
   }
   steer(dt);
@@ -3968,8 +4594,8 @@ function loop(now) {
   }
   if (active) routesTo(player);
   foes.forEach((e, i) => {
-    if (e.hp && active) enemyAI(e, dt, i);
-    e.body.visible = e.hp > 0 && distance(e, player) < 285;
+    if (player.hp && e.hp && active) enemyAI(e, dt, i);
+    e.body.visible = !!(e.hp || e.wreck) && distance(e, player) < 285;
   });
   advanceFences(dt);
   effects(dt);

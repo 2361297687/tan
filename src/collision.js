@@ -25,7 +25,15 @@ function register(o) {
 }
 for (const o of obstacles) {
   if (o.kind === 'rock') register({ ...o, r: o.r * 1.06 });
-  else register({ ...footprint(o.x, o.z, -o.angle, 5.1, 3.62, 'house'), h: o.h, asset: o.kind });
+  else {
+    o.collider = {
+      ...footprint(o.x, o.z, -o.angle, 5.1, 3.62, 'house'),
+      h: o.h,
+      asset: o.kind,
+      stage: 0,
+    };
+    register(o.collider);
+  }
 }
 for (let i = -10; i <= 10; i++)
   for (let j = -10; j <= 10; j++) for (const t of treesIn(i, j)) register(t);
@@ -83,6 +91,12 @@ function makeFence(x) {
   mesh.boundingSphere.radius += 2;
   fences.set(x, { mesh, panels });
 }
+function knockPanel(panel, dx) {
+  panel.down = true;
+  panel.direction = dx > 0 ? -1 : 1;
+  falling.add(panel);
+  refreshRoads(panel);
+}
 function advanceFences(dt) {
   for (const panel of falling) {
     panel.fall = min(1, panel.fall + dt * 3.7);
@@ -113,7 +127,9 @@ for (const x of bridgeXs) {
     for (const z of [31, 49, 67])
       register({ kind: 'pole', x: x + end * 11, z: z * end, r: 0.14, h: 10.2 });
 }
+const wrecks = new Set();
 function nearbySolids(x, z, r, visit) {
+  for (const o of wrecks) if (abs(o.x - x) < r + o.r && abs(o.z - z) < r + o.r && visit(o)) return true;
   for (let i = blockAt(x - r); i <= blockAt(x + r); i++)
     for (let j = blockAt(z - r); j <= blockAt(z + r); j++) {
       const bucket = blocks.get(blockId(i, j));
@@ -202,14 +218,17 @@ function vehicleContact(u, x, z, angle = u.angle) {
   let hit = null;
   nearbySolids(x, z, a.r, (o) => {
     hit = o.w ? boxContact(a, o) : roundContact(a, o);
-    if (hit && o.kind === 'fence') hit.panel = o;
+    if (hit) hit.object = o;
     return hit;
   });
   if (hit) return hit;
   for (const other of units)
     if (other !== u && other.hp > 0 && abs(x - other.x) < 9 && abs(z - other.z) < 9) {
       hit = boxContact(a, vehicleBox(other));
-      if (hit) return hit;
+      if (hit) {
+        hit.other = other;
+        return hit;
+      }
     }
   return null;
 }
@@ -231,6 +250,7 @@ const contactText = {
   rail: '碰到桥栏',
   rock: '碰到岩石',
   vehicle: '碰到车辆',
+  wreck: '碰到残骸',
   fence: '碰到围栏',
   pole: '碰到电杆',
 };
@@ -238,7 +258,7 @@ function impact(u, hit, speed) {
   if (!u.enemy) $('alert').textContent = contactText[hit.kind];
   if (speed < 1.6 || clock < u.bumpUntil || distance(u, player) > 65) return;
   u.bumpUntil = clock + 0.38;
-  const metal = hit.kind === 'rail' || hit.kind === 'vehicle';
+  const metal = ['rail', 'vehicle', 'wreck'].includes(hit.kind);
   const d = min(
     hullWidth / max(0.001, abs(hit.nx * cos(u.angle) + hit.nz * sin(u.angle))),
     hullLength / max(0.001, abs(hit.nx * sin(u.angle) - hit.nz * cos(u.angle))),
@@ -254,15 +274,17 @@ function moveVehicle(u, travel) {
     vz = (-cos(u.angle) * travel) / steps;
   for (let i = 0; i < steps; i++) {
     let hit = vehicleContact(u, u.x + vx, u.z + vz);
-    while (hit?.panel && abs(u.speed) > 1.65) {
-      const panel = hit.panel;
-      panel.down = true;
-      panel.direction = Math.sign(u.x - panel.x) || 1;
-      falling.add(panel);
-      impact(u, hit, abs(u.speed));
-      u.speed *= 0.9;
-      vx *= 0.9;
-      vz *= 0.9;
+    while (hit && (hit.kind === 'fence' || hit.kind === 'tree')) {
+      const speed = abs((u.speed * (vx * hit.nx + vz * hit.nz)) / hypot(vx, vz));
+      const tree = hit.kind === 'tree';
+      if (speed < (tree ? 3.6 + hit.object.r * 4 : 1.65)) break;
+      if (tree) topple(hit.object, vx, vz);
+      else knockPanel(hit.object, vx);
+      impact(u, hit, speed);
+      const factor = tree ? 0.58 : 0.9;
+      u.speed *= factor;
+      vx *= factor;
+      vz *= factor;
       hit = vehicleContact(u, u.x + vx, u.z + vz);
     }
     if (hit) {
@@ -278,7 +300,20 @@ function moveVehicle(u, travel) {
       u.z += vz * lo;
       const dot = vx * hit.nx + vz * hit.nz,
         normalSpeed = abs(dot) / hypot(vx, vz);
-      impact(u, hit, normalSpeed * abs(u.speed));
+      const speed = normalSpeed * abs(u.speed);
+      impact(u, hit, speed);
+      if (hit.kind === 'house' && speed >= 4.1 && clock >= u.wallUntil) {
+        u.wallUntil = clock + 0.6;
+        const wall = hit.object;
+        damageHouse(wall, new V(u.x - hit.nx * 3, ground(u.x, u.z) + 1, u.z - hit.nz * 3));
+        if (!u.enemy) $('alert').textContent = ['', '屋顶受损', '墙体坍塌', '建筑倒塌'][wall.stage];
+        u.speed = 0;
+        break;
+      }
+      if (hit.other || hit.kind === 'wreck') {
+        ram(u, hit, speed);
+        if (!u.hp || !mobility(u)) break;
+      }
       const tangent = Math.sqrt(max(0, 1 - normalSpeed ** 2));
       if (tangent < 0.25 || dot >= 0) {
         u.speed = 0;
@@ -337,28 +372,41 @@ function cameraLimit(p, dx, dz, lift) {
 
 // Ray tests use the actual gaps between bridge beams, roof shapes and fence
 // boards. Reuse one local-space mesh per design, including for unloaded tiles.
+const treeRayMeshes = pines.map(([core]) => new T.Mesh(core, pineMaterials[0]));
 const sceneryRay = new T.Raycaster(),
   upAxis = new V(0, 1, 0);
-function sceneRange(from, dir, limit) {
-  let d = limit;
+function sceneRange(from, dir, limit, result) {
+  let d = limit,
+    nearest = null,
+    candidate;
+  function accept(t) {
+    if (t >= 0 && t <= d) {
+      d = t;
+      nearest = candidate;
+    }
+  }
   const seen = new Set();
   function cast(asset, x, y, z, angle) {
     sceneryRay.ray.origin.set(from.x - x, from.y - y, from.z - z).applyAxisAngle(upAxis, angle);
     sceneryRay.ray.direction.copy(dir).applyAxisAngle(upAxis, angle);
     sceneryRay.far = d;
     const first = sceneryRay.intersectObject(asset, true)[0];
-    if (first) d = min(d, first.distance);
+    if (first) accept(first.distance);
   }
   function visit(o) {
     if (seen.has(o)) return;
     seen.add(o);
-    if (o.kind === 'rail') {
+    candidate = o;
+    if (o.kind === 'wreck') {
+      const c = contactWith(o.unit, from, dir, d);
+      if (c) accept(c.distance);
+    } else if (o.kind === 'rail') {
       if (!seen.has(o.bridge)) {
         seen.add(o.bridge);
         cast(bridgeAsset, o.bridge, 0, 0, 0);
       }
     } else if (o.kind === 'house')
-      cast(houseTypes[o.asset][0], o.x, ground(o.x, o.z) - 0.84, o.z, atan2(o.s, o.c));
+      cast(houseAsset(o, 0), o.x, ground(o.x, o.z) - 0.84, o.z, atan2(o.s, o.c));
     else if (o.kind === 'fence') cast(panelAsset, o.x, o.base, o.z, o.end < 0 ? pi : 0);
     else if (o.kind === 'pole') {
       const center = crossing(o.x),
@@ -368,6 +416,15 @@ function sceneRange(from, dir, limit) {
         cast(approachAsset, center, 1.5, 0, o.z < 0 ? pi : 0);
       }
     } else {
+      if (result && o.kind === 'tree') {
+        const mesh = treeRayMeshes[o.variant];
+        treeMatrix(o, mesh.matrixWorld);
+        sceneryRay.set(from, dir);
+        sceneryRay.far = d;
+        const first = sceneryRay.intersectObject(mesh, false)[0];
+        if (first) accept(first.distance);
+        return;
+      }
       const dx = o.x - from.x,
         dz = o.z - from.z;
       const along = dx * dir.x + dz * dir.z,
@@ -375,10 +432,12 @@ function sceneRange(from, dir, limit) {
         det = o.r ** 2 * flat - (dx * dir.z - dz * dir.x) ** 2;
       if (det < 0 || flat < 1e-9) return;
       const t = (along - Math.sqrt(det)) / flat;
-      if (t > 0 && t < d && from.y + t * dir.y < o.h) d = t;
+      if (t > 0 && t <= d && from.y + t * dir.y < o.h) accept(t);
     }
   }
   // A box of radius 7 around each sample covers the segment and roof overhang.
-  for (let i = 0; i < d + 5; i += 10) nearbySolids(from.x + dir.x * i, from.z + dir.z * i, 7, visit);
+  for (let i = 0; i < d + 5; i += 10)
+    nearbySolids(from.x + dir.x * i, from.z + dir.z * i, result ? 10 : 7, visit);
+  if (result) result.object = nearest;
   return d;
 }

@@ -340,13 +340,10 @@ function renderForest(g, ix, iz, level, shades) {
   const lists = pines.map(() => []);
   for (const t of treesIn(ix, iz)) {
     const { x, y, z, height, light } = t;
-    dummy.position.set(x, y, z);
-    dummy.rotation.set(0, t.angle, 0);
-    dummy.scale.setScalar(height);
-    dummy.updateMatrix();
-    lists[t.variant].push([dummy.matrix.clone(), new T.Color(light, light, light)]);
+    const matrix = treeMatrix(t, new T.Matrix4());
+    lists[t.variant].push([matrix, new T.Color(light, light, light), t]);
     if (!level) {
-      dummy.position.y += 0.46;
+      dummy.position.set(x, y + 0.46, z);
       dummy.rotation.set(
         -Math.atan(ground(x, z + 0.5) - ground(x, z - 0.5)),
         0,
@@ -358,7 +355,10 @@ function renderForest(g, ix, iz, level, shades) {
     }
   }
   lists.forEach((list, i) => {
-    batch(g, pines[i][0], pineMaterials[0], list, !level);
+    const mesh = batch(g, pines[i][0], pineMaterials[0], list, !level);
+    list.forEach(([matrix, , t], index) => {
+      t.binding = { mesh, index, matrix };
+    });
     if (!level && list.length)
       for (const detail of [1, 2]) {
         const mesh = batch(g, pines[i][detail], pineMaterials[detail], list, false);
@@ -612,6 +612,7 @@ function loadTile(ix, iz, level) {
     randLocal = sequence(ix, iz);
   const g = new T.Group(),
     land = terrainMesh(cx, cz, level);
+  const bindings = [...treesIn(ix, iz)];
   g.add(land);
   if (abs(cz) <= 100) {
     const surface = new T.Mesh(waterPlane, water);
@@ -658,11 +659,11 @@ function loadTile(ix, iz, level) {
       dummy.updateMatrix();
       stones.push([dummy.matrix.clone()]);
     } else {
-      const house = houseTypes[kind][level ? 1 : 0].clone();
-      house.position.set(x, y - 0.84, z);
-      house.rotation.y = o.angle;
-      if (level) house.children.forEach((m) => (m.castShadow = false));
-      g.add(house);
+      const root = group(g, x, y - 0.84, z);
+      root.rotation.y = o.angle;
+      o.collider.binding = { root, level };
+      bindings.push(o.collider);
+      syncHouse(o.collider);
     }
     if (!level) {
       dummy.position.set(x, y + 0.1, z);
@@ -706,6 +707,7 @@ function loadTile(ix, iz, level) {
     sprays: g.userData.sprays,
     dispose() {
       scene.remove(g);
+      for (const o of bindings) o.binding = null;
       land.geometry.dispose();
       for (const mesh of [...g.children]) if (mesh.userData.persistent) g.remove(mesh);
       g.traverse((o) => {

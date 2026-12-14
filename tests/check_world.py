@@ -19,7 +19,9 @@ def main():
         page.context.set_offline(True)
         page.goto("http://localhost/index.html")
         page.wait_for_function("mode === 'play' && !dirty", timeout=90000)
-        result = page.evaluate((folder / "world.js").read_text(encoding="utf-8"))
+        result = 0
+        for script in ("world.js", "destruction.js"):
+            result += page.evaluate((folder / script).read_text(encoding="utf-8"))
         browser.close()
     if errors:
         raise RuntimeError(errors)

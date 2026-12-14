@@ -833,7 +833,7 @@ function tank(enemy) {
     }
   }
   vehicleTrim(body, turret, enemy);
-  return { body, turret, gun, enemy, modules, surfaces };
+  return { body, turret, gun, enemy, modules, surfaces, label };
 }
 
 // Each vehicle owns its material tints. Damage must not recolor other tanks.

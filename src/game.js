@@ -1,5 +1,4 @@
 'use strict';
-initializeRoutes();
 const player = tank(false),
   foes = Array.from({ length: 8 }, () => tank(true)),
   units = [player, ...foes];
@@ -75,24 +74,36 @@ function resetArmor(u) {
     showDamage(u, id, 0);
   }
 }
-function applyHit(u, id) {
+function applyHit(u, id, collisionLoss = 0, notify = true) {
+  if (!u.hp) return;
   const zone = zones[id],
     before = u.wear[id];
   const absorbed = (zone.shield * (3 - before)) / 3;
-  const lost = Math.round((u.enemy ? 44 : 14) * (1 - absorbed));
+  const lost = min(
+    u.hp,
+    Math.max(
+      1,
+      Math.round(
+        collisionLoss ? collisionLoss * (1 - absorbed * 0.45) : (u.enemy ? 44 : 14) * (1 - absorbed),
+      ),
+    ),
+  );
   u.hp = max(0, u.hp - lost);
   const stage = (u.wear[id] = min(3, before + 1));
   showDamage(u, id, stage);
   if (!mobility(u)) u.speed = 0;
-  if (!u.hp) u.body.visible = false;
+  if (!u.hp) wreckVehicle(u);
   const state = stage === 3 ? zone.failure : ['', '轻损', '重损'][stage];
   if (u.enemy) {
-    $('feedback').textContent = u.hp ? zone.name + state + '  −' + lost : '击毁 +1';
+    if (!notify) return;
+    $('feedback').textContent = u.hp
+      ? (collisionLoss ? '撞击 · ' : '') + zone.name + state + '  −' + lost
+      : '击毁 +1';
     noticeTime = clock + 1.35;
   } else {
     // Keep the exterior hidden while looking through the scope, even on taking damage.
     damage = 1;
-    $('warning').textContent = zone.name + state + '　耐久 −' + lost;
+    $('warning').textContent = (collisionLoss ? '撞击 · ' : '') + zone.name + state + '　耐久 −' + lost;
     warningUntil = clock + 2;
   }
 }
@@ -135,6 +146,7 @@ function contactWith(u, from, dir, limit) {
 }
 
 function smoke(u, dt) {
+  if (u.wreck) return wreckSmoke(u, dt);
   if (!u.hp || (!u.enemy && scoped)) return;
   for (const id of zoneIDs) {
     const stage = u.wear[id];
@@ -187,7 +199,14 @@ function reset() {
   rounds.length = particles.length = 0;
   clearPrints();
   resetFences();
-  units.forEach((u) => (u.hp = 0));
+  resetDestruction();
+  wrecks.clear();
+  initializeRoutes();
+  navGoal = -1;
+  for (const u of units) {
+    restoreVehicle(u);
+    u.hp = 0;
+  }
   [
     [0, 57, 0],
     [-14, -44, 2.8],
@@ -216,6 +235,10 @@ function reset() {
       nextRoute: 0,
       orbit: 1,
       bumpUntil: 0,
+      wallUntil: 0,
+      ramUntil: 0,
+      bloom: 0,
+      throttle: 0,
       reverseUntil: 0,
       stuck: 0,
       hp: 100,
@@ -419,6 +442,25 @@ document.addEventListener('mousemove', (e) => {
   limitView();
   aimTime = clock;
 });
+// Build up drive torque gradually. Reversing has a braking phase before
+// the opposite direction can engage, including for computer-controlled vehicles.
+function accelerate(u, target, dt) {
+  const power = mobility(u);
+  if (!power || !u.hp) {
+    u.speed = u.throttle = 0;
+    return;
+  }
+  const reversing = target * u.speed < 0;
+  const slowing = reversing || abs(target) < abs(u.speed);
+  if (reversing) target = 0;
+  u.throttle = slowing || !target ? 0 : min(1, u.throttle + dt * 1.75);
+  const rate = slowing
+    ? reversing
+      ? 10
+      : 6.8
+    : power * (1.3 + 3.55 * u.throttle) * (1 - (0.36 * abs(u.speed)) / 13);
+  u.speed += clamp(target - u.speed, -dt * rate, dt * rate);
+}
 function drive(u, dt) {
   moveVehicle(u, u.speed * dt);
   updateTreads(u);
@@ -438,8 +480,7 @@ function steer(dt) {
   if (!scoped && clock - aimTime > 0.25) yaw += turn;
   if (!scoped && clock - aimTime > 1.1 && key('W') && !turn && abs(wrap(p.angle - yaw)) < 0.55)
     yaw += wrap(p.angle - yaw) * (1 - Math.exp(-1.45 * dt));
-  p.speed += ((key('W') * 13 - key('S') * 8) * movement - p.speed) * (1 - Math.exp(-dt * 3));
-  if (!movement) p.speed = 0;
+  accelerate(p, (key('W') * 13 - key('S') * 8) * movement, dt);
   $('alert').textContent = max(abs(p.x), abs(p.z)) > 970 ? '接近战区边界' : '';
   const oldX = p.x,
     oldZ = p.z,
@@ -466,7 +507,6 @@ function steer(dt) {
   }
   camera.updateMatrixWorld();
   sky.position.copy(camera.position);
-  updateForest(camera.position);
 
   const crossY = (scoped ? 0 : 0.18) + ride * (scoped ? 2.8 : 2.1);
   $('sight').style.top = (1 - crossY) * 50 + '%';
@@ -556,11 +596,12 @@ function enemyAI(u, dt, i) {
   const backing = clock < u.reverseUntil;
   const turn = backing ? 0 : turnVehicle(u, movement * clamp(angleError, -dt * 0.95, dt * 0.95));
   const cruise = d > 175 ? 6.8 : 3.3;
-  u.speed =
+  const requestedSpeed =
     clock < 4
       ? 0
       : movement *
         (backing ? -3.6 : cruise * (follow ? max(0, cos(min(pi, abs(angleError) * 1.55))) : 1));
+  accelerate(u, requestedSpeed, dt);
   const oldX = u.x,
     oldZ = u.z;
   drive(u, dt);
@@ -580,7 +621,7 @@ function enemyAI(u, dt, i) {
     }
   } else u.stuck = 0;
   pose(u);
-  if (d < 90 && !u.wait && u.wear.gun < 3 && abs(wrap(wanted - u.bearing)) < 0.12) {
+  if (u.hp && player.hp && d < 90 && !u.wait && u.wear.gun < 3 && abs(wrap(wanted - u.bearing)) < 0.12) {
     const target = player.body.position.clone();
     target.y += rand(0.45, 2.7);
     const from = u.body.position.clone();
@@ -626,6 +667,14 @@ function removeEffect(e) {
   scene.remove(e.m);
   if (e.m.isSprite) e.m.material.dispose();
 }
+const streakGeometry = new T.CylinderGeometry(0.018, 0.069, 1, 6).translate(0, 0.5, 0);
+const streakMaterial = new T.MeshBasicMaterial({
+  color: 0xffb84d,
+  transparent: true,
+  opacity: 0.75,
+  depthWrite: false,
+  blending: T.AdditiveBlending,
+});
 function shoot(u, target) {
   if (!u.hp || u.wear.gun === 3 || u.wait > 0) return;
   u.wait = u.enemy ? rand(5.5, 8) : cooldown;
@@ -636,7 +685,12 @@ function shoot(u, target) {
   m.position.copy(from);
   scene.add(m);
   const dir = u.enemy ? target.clone().sub(from).normalize() : gunAxis.clone();
-  rounds.push({ m, dir, u, left: trace(from, dir, 245) });
+  const velocity = scatterShot(u, dir).multiplyScalar(u.enemy ? 64 : 112);
+  const trail = new T.Mesh(streakGeometry, streakMaterial);
+  trail.visible = false;
+  m.add(trail);
+  rounds.push({ m, velocity, u, left: 245, trail });
+  u.bloom = min(1.6, u.bloom + 1);
   puff(tip, 0xff9e24, 5, 0.16, 1, true);
   puff(tip, 0xffe3a0, 3, 0.11, 1, true);
   puff(tip, 0xada59a, 3, 0.69, 0.55);
@@ -655,7 +709,93 @@ function explode(p, big) {
     puff(pos, 0x3a3934, big ? 6 : 3, rand(0.65, 2), 0.82);
   }
 }
+// Arcade flight is integrated in short swept segments, with the nearest
+// scenery, terrain or vehicle contact winning each segment.
+const shellDrop = 3.25;
+function shotSpread(u) {
+  return 0.0016 + 0.008 * u.bloom + (0.0025 * abs(u.speed)) / 13;
+}
+function scatterShot(u, dir) {
+  const a = rand(0, 2 * pi),
+    r = Math.sqrt(rand()) * shotSpread(u);
+  const horizontal = new V().crossVectors(dir, upAxis).normalize();
+  const vertical = new V().crossVectors(horizontal, dir);
+  return dir
+    .addScaledVector(horizontal, cos(a) * r)
+    .addScaledVector(vertical, sin(a) * r + 0.0018 * u.bloom)
+    .normalize();
+}
+function advanceRound(r, dt) {
+  const p = r.m.position;
+  while (dt > 1e-8) {
+    const h = min(dt, 1 / 45);
+    dt -= h;
+    const delta = r.velocity.clone().multiplyScalar(h);
+    delta.y -= 0.5 * shellDrop * h * h;
+    r.velocity.y -= shellDrop * h;
+    const length = min(r.left, delta.length()),
+      dir = delta.normalize(),
+      result = {};
+    let d = sceneRange(p, dir, length, result);
+    let vehicle = null,
+      zone = null;
+    for (const u of units) {
+      if (!u.hp || u.enemy === r.u.enemy) continue;
+      const contact = contactWith(u, p, dir, d);
+      if (contact) {
+        d = contact.distance;
+        vehicle = u;
+        zone = contact.object.userData.module;
+      }
+    }
+    function below(t) {
+      return p.y + dir.y * t <= ground(p.x + t * dir.x, p.z + t * dir.z);
+    }
+    const land = below(d);
+    if (land) {
+      let lo = 0,
+        hi = d;
+      for (let j = 0; j < 7; j++) {
+        const mid = (lo + hi) / 2;
+        if (below(mid)) hi = mid;
+        else lo = mid;
+      }
+      d = hi;
+    }
+    p.addScaledVector(dir, d);
+    r.left -= d;
+    if (!land && !vehicle && !result.object) {
+      if (r.left <= 1e-6) return true;
+      continue;
+    }
+    if (!land) {
+      if (vehicle) applyHit(vehicle, zone);
+      else {
+        const o = result.object;
+        if (o.kind === 'house') damageHouse(o, p);
+        if (o.kind === 'tree') topple(o, dir.x, dir.z);
+        if (o.kind === 'fence') knockPanel(o, dir.x);
+        if (r.u === player && (o.kind === 'tree' || o.kind === 'house')) {
+          $('feedback').textContent =
+            o.kind === 'tree' ? '树木倒伏' : ['', '屋顶受损', '墙体坍塌', '建筑倒塌'][o.stage];
+          noticeTime = clock + 1.16;
+        }
+      }
+    }
+    explode(p, vehicle && !vehicle.hp);
+    return true;
+  }
+  if (r.trail) {
+    r.trail.visible = true;
+    r.trail.scale.y = min(245 - r.left, r.velocity.length() * 0.034);
+    r.trail.quaternion.setFromUnitVectors(upAxis, r.velocity.clone().normalize().negate());
+  }
+  return false;
+}
 function effects(dt) {
+  advanceTrees(dt);
+  updateForest(camera.position);
+  advanceDebris(dt);
   for (const u of units) smoke(u, dt);
   for (let i = particles.length - 1; i >= 0; i--) {
     const e = particles[i];
@@ -671,35 +811,15 @@ function effects(dt) {
     e.m.material.opacity = e.opacity * (1 - t);
   }
   for (let i = rounds.length - 1; i >= 0; i--) {
-    const r = rounds[i],
-      p = r.m.position;
-    let step = min(r.left, dt * (r.u.enemy ? 54 : 112)),
-      hit = null,
-      zone = null;
-    for (const u of units) {
-      if (!u.hp || u.enemy === r.u.enemy) continue;
-      const contact = contactWith(u, p, r.dir, step);
-      if (contact) {
-        step = contact.distance;
-        hit = u;
-        zone = contact.object.userData.module;
-      }
-    }
-    p.addScaledVector(r.dir, step);
-    r.left -= step;
-    if (!hit && r.left > 0) {
-      puff(p, 0xffbb44, 0.8, 0.1, 1, true);
+    const r = rounds[i];
+    if (!advanceRound(r, dt)) {
+      puff(r.m.position, 0xffbb44, 0.8, 0.1, 1, true);
       continue;
     }
     removeEffect(r);
     rounds.splice(i, 1);
-    if (hit) applyHit(hit, zone);
-    explode(p, hit && !hit.hp);
-    if (!player.hp || !foes.some((e) => e.hp)) {
-      stop(player.hp ? 'victory' : 'defeat');
-      break;
-    }
   }
+  if (mode === 'play' && (!player.hp || !foes.some((e) => e.hp))) stop(player.hp ? 'victory' : 'defeat');
 }
 const compass = $('compass').getContext('2d'),
   radar = $('radar').getContext('2d');
@@ -901,6 +1021,7 @@ function hud() {
   $('health').style.backgroundColor = player.hp > 30 ? '' : '#ff6044';
   $('speed').textContent = Math.round(abs(player.speed) * 3.6);
   armorHud();
+  $('spread').setAttribute('transform', 'scale(' + (1 + (shotSpread(player) - 0.0016) * 17) + ')');
   $('reload').style.strokeDashoffset = (157.1 * player.wait) / cooldown;
   $('damage').style.opacity = damage;
   if (clock > noticeTime) $('feedback').textContent = '';
@@ -956,7 +1077,10 @@ function loop(now) {
   damage *= Math.exp(-3 * dt);
   flash.intensity *= Math.exp(-24 * dt);
   for (const u of units) {
-    if (active) u.wait = max(0, u.wait - dt);
+    if (active) {
+      u.wait = max(0, u.wait - dt);
+      u.bloom *= Math.exp(-0.77 * dt);
+    }
     u.kick *= Math.exp(-6 * dt);
   }
   steer(dt);
@@ -967,8 +1091,8 @@ function loop(now) {
   }
   if (active) routesTo(player);
   foes.forEach((e, i) => {
-    if (e.hp && active) enemyAI(e, dt, i);
-    e.body.visible = e.hp > 0 && distance(e, player) < 285;
+    if (player.hp && e.hp && active) enemyAI(e, dt, i);
+    e.body.visible = !!(e.hp || e.wreck) && distance(e, player) < 285;
   });
   advanceFences(dt);
   effects(dt);
