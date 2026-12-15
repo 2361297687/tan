@@ -10,8 +10,8 @@ function vehicleBox(u, x = u.x, z = u.z, angle = u.angle) {
 }
 // Insert static objects into every 12 m cell touched by their bounds. This
 // index stays live even where terrain and vegetation meshes aren't loaded.
-const blocks = new Map(),
-  blockAt = (n) => Math.floor(n / 12),
+let blocks = new Map();
+const blockAt = (n) => Math.floor(n / 12),
   blockId = (i, j) => i * 1024 + j;
 function register(o) {
   const dx = o.w ? abs(o.c) * o.w + abs(o.s) * o.l : o.r,
@@ -45,26 +45,29 @@ for (let ix = -10; ix <= 10; ix++)
     }
     if (stones.length) shoreStones.set(tileKey(ix, iz), stones);
   }
-for (const o of obstacles) {
-  if (o.kind === 'rock') {
-    dummy.position.set(o.x, terrainHeight(o.x, o.z) - 0.22, o.z);
-    dummy.rotation.set(0.17, o.angle, 0.14);
-    dummy.scale.set(o.r * 1.18, o.r * 0.91, o.r);
-    dummy.updateMatrix();
-    o.matrix = dummy.matrix.clone();
-    register({ ...o, r: o.r * 1.06 });
-  } else {
-    o.collider = {
-      ...footprint(o.x, o.z, -o.angle, 5.1, 3.62, 'house'),
-      h: o.h,
-      asset: o.kind,
-      stage: 0,
-    };
-    register(o.collider);
+function indexLandObjects() {
+  for (const o of obstacles) {
+    if (o.kind === 'rock') {
+      dummy.position.set(o.x, terrainHeight(o.x, o.z) - 0.22, o.z);
+      dummy.rotation.set(0.17, o.angle, 0.14);
+      dummy.scale.set(o.r * 1.18, o.r * 0.91, o.r);
+      dummy.updateMatrix();
+      o.matrix = dummy.matrix.clone();
+      register({ ...o, r: o.r * 1.06 });
+    } else {
+      o.collider = {
+        ...footprint(o.x, o.z, -o.angle, 5.1, 3.62, 'house'),
+        h: o.h,
+        asset: o.kind,
+        stage: 0,
+      };
+      register(o.collider);
+    }
   }
+  for (let i = -10; i <= 10; i++)
+    for (let j = -10; j <= 10; j++) for (const t of treesIn(i, j)) register(t);
 }
-for (let i = -10; i <= 10; i++)
-  for (let j = -10; j <= 10; j++) for (const t of treesIn(i, j)) register(t);
+indexLandObjects();
 // One instanced mesh per crossing. A panel's pose and broken state survive
 // unloading its terrain tile and are restored on a new game.
 function panelModel() {
@@ -217,6 +220,16 @@ function roundContact(a, b) {
   };
 }
 function vehicleContact(u, x, z, angle = u.angle) {
+  if (campaign) {
+    const r = hypot(x, z);
+    if (r < peakLimit + hullLength)
+      return {
+        kind: 'slope',
+        nx: x / max(r, 0.01),
+        nz: z / max(r, 0.01),
+        depth: peakLimit + hullLength - r,
+      };
+  }
   const a = vehicleBox(u, x, z, angle);
   const dx = abs(x) + a.w * abs(a.c) + a.l * abs(a.s) - extent,
     dz = abs(z) + a.w * abs(a.s) + a.l * abs(a.c) - extent;
@@ -256,6 +269,7 @@ function turnVehicle(u, delta) {
 }
 const contactText = {
   boundary: '已到达战区边界',
+  slope: '坡度过陡，无法继续攀爬',
   house: '碰到房屋',
   tree: '碰到树干',
   rail: '碰到桥栏',
@@ -267,7 +281,7 @@ const contactText = {
 };
 function impact(u, hit, speed) {
   if (!u.enemy) $('alert').textContent = contactText[hit.kind];
-  if (hit.kind === 'boundary') return;
+  if (hit.kind === 'boundary' || hit.kind === 'slope') return;
   if (speed < 1.6 || clock < u.bumpUntil || distance(u, player) > 65) return;
   u.bumpUntil = clock + 0.38;
   const d = min(
@@ -355,6 +369,14 @@ function cameraLimit(p, dx, dz, lift) {
   const range = hypot(dx, dz),
     seen = new Set();
   let limit = range;
+  if (campaign)
+    for (let d = 1.5; d < range; d += 0.35) {
+      const t = d / range;
+      if (ground(p.x + dx * t, p.z + dz * t) > p.body.position.y + 1.35 + (lift - 2) * t) {
+        limit = d;
+        break;
+      }
+    }
   nearbySolids(p.x, p.z, range + 4, (o) => {
     if (seen.has(o)) return;
     seen.add(o);

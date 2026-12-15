@@ -24,6 +24,7 @@ def check_phone(page):
     assert page.is_visible("#guide .touch-only") and not page.is_visible("#guide .desktop-only")
     page.tap("#closeGuide")
     page.tap("#start")
+    page.tap("#customTab")
     page.tap("#minus")
     page.tap(".models button:nth-child(2)")
     page.tap("#enter")

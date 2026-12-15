@@ -151,6 +151,7 @@ function createFilmPass() {
       projection.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse),
     );
     if (
+      campaign ||
       camera.position.y <= waterY ||
       !riverSections.some(
         (box) => box.distanceToPoint(camera.position) < 245 && riverView.intersectsBox(box),
@@ -199,6 +200,7 @@ function createFilmPass() {
     if (scoped)
       beauty.viewport.set(Math.floor((size.x - side) / 2), Math.floor((size.y - side) / 2), side, side);
     else beauty.viewport.set(0, 0, size.x, size.y);
+    film.uniforms.clip.value.set(camera.near, camera.far);
     film.uniforms.crop.value.set(size.x / beauty.viewport.z, size.y / beauty.viewport.w);
     reflectRiver(view);
     renderer.setRenderTarget(beauty);

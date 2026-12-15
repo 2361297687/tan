@@ -4,7 +4,7 @@ from shutil import which
 from playwright.sync_api import sync_playwright
 
 
-def check_lobby(page):
+def check_lobby(page, folder):
     assert page.is_visible("#home") and not page.is_visible("#hud")
     page.click("#guideButton")
     assert page.is_visible("#guide")
@@ -13,8 +13,10 @@ def check_lobby(page):
     assert page.evaluate("muted")
     page.click("#homeSound")
     page.click("#start")
+    page.click("#customTab")
     page.click("#back")
     page.click("#start")
+    page.click("#customTab")
     assert page.evaluate("deployment") == dict(count=8, variant=0, x=0, z=57)
     assert page.evaluate("Array.from(document.images).every(i => i.naturalWidth > 0)")
     # Use the real canvas conversion for an obstructed point, a corner and a free point.
@@ -38,10 +40,21 @@ def check_lobby(page):
     selected = page.evaluate("[deployment.x, deployment.z]")
     assert selected[0] < -400 and selected[1] < -500
     page.click(".models button:nth-child(3)")
+    # Story has its own fixed roster, map and vehicle and must leave these choices intact.
+    page.click("#storyTab")
+    assert not page.is_visible("#count")
+    page.click("#launchStory")
+    page.wait_for_function("mode === 'play' && !dirty", timeout=90000)
+    checks = page.evaluate((folder / "chapter.js").read_text(encoding="utf-8"))
+    page.click("#leave")
+    assert page.evaluate("!campaign && !summit.g.visible && onDeck(0,0) && !wrecks.size")
+    page.click("#start")
+    page.click("#customTab")
     launch(page, "霜狼-03", 10, selected)
     page.keyboard.press("p")
     page.click("#leave")
     page.click("#start")
+    page.click("#customTab")
     page.locator("#count").press("Home")
     assert page.is_disabled("#minus")
     page.click("#defaultPin")
@@ -50,11 +63,13 @@ def check_lobby(page):
     page.keyboard.press("p")
     page.click("#leave")
     page.click("#start")
+    page.click("#customTab")
     page.locator("#count").press("End")
     page.click("#minus")
     page.click("#minus")
     page.click(".models button:nth-child(1)")
     launch(page, "先锋-01", 8, [0, 57])
+    return checks
 
 
 def launch(page, name, count, coords):
@@ -86,8 +101,7 @@ def main():
         page.route("http://localhost/index.html", lambda route: route.fulfill(path=game))
         page.context.set_offline(True)
         page.goto("http://localhost/index.html")
-        check_lobby(page)
-        result = 0
+        result = check_lobby(page, folder)
         for script in ("world.js", "destruction.js", "impacts.js", "visuals.js", "water.js", "detail.js"):
             result += page.evaluate((folder / script).read_text(encoding="utf-8"))
         browser.close()

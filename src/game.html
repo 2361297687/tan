@@ -7,6 +7,7 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="touch.css">
+<link rel="stylesheet" href="campaign.css">
 </head>
 <body>
 <main id="lobby">
@@ -31,13 +32,41 @@
   <button class="primary" id="start">开始游戏</button>
   <div class="base">
    <svg viewBox="0 0 24 24"><path d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13Z M12 6a3 3 0 1 0 0 6 3 3 0 1 0 0-6" fill-rule="evenodd"/></svg>
-   松岭山谷 <span>2 × 2 KM</span><i></i><b>单人模式</b>
+   赤峰平原 <span>/　松岭山谷</span><i></i><b>单人模式</b>
   </div>
  </div>
  <div id="config" hidden>
   <div class="briefing">
-   <div class="brief-head"><h2>作战部署</h2><span>DEPLOYMENT</span><button id="back">←　返回主页</button></div>
-   <div class="columns">
+   <div class="brief-head">
+    <div class="modes" role="group" aria-label="作战模式">
+     <button id="storyTab" aria-pressed="true" aria-controls="story">剧情模式</button>
+     <button id="customTab" aria-pressed="false" aria-controls="custom">自定义模式</button>
+    </div>
+    <button id="back">←　返回主页</button>
+   </div>
+   <div id="story">
+    <div class="chapter-art">
+     <img alt="" src="assets/redpeak.webp">
+     <div class="chapter-text">
+      <small>第一关　 /　 赤峰平原</small>
+      <h2>初露锋芒</h2>
+      <p>赤峰喷发后的第三天，山北的村庄与外界断了联系。最后一班运粮车停在南麓镇外。今天是你第一次独立出任务，车队在等你的回音。</p>
+     </div>
+    </div>
+    <div class="orders">
+     <h3>任务目标</h3>
+     <strong>消灭环山地带的全部 <em>12</em> 辆敌车</strong>
+     <p>驾驶先锋-01 从南侧出发。敌车各自警戒，进入其 120 米范围才会遭到追击。可驶上火山缓坡，陡壁无法翻越。</p>
+     <h3>敌军情报</h3>
+     <div class="roster">
+      <div><img alt="" src="assets/guard3.webp"><b>疾影</b><span>高速　低伤　快弹</span><i>× 4</i></div>
+      <div><img alt="" src="assets/guard4.webp"><b>铁壁</b><span>低速　高伤　慢弹</span><i>× 4</i></div>
+      <div><img alt="" src="assets/guard5.webp"><b>赤卫</b><span>速度、伤害、弹速均衡</span><i>× 4</i></div>
+     </div>
+     <button class="primary" id="launchStory">开始任务</button>
+    </div>
+   </div>
+   <div class="columns" id="custom" hidden>
     <div class="map-col">
      <div class="heading"><h3>选择出生点</h3><button id="defaultPin">恢复默认</button></div>
      <div class="map-box">
@@ -67,7 +96,7 @@
  </div>
  <div id="loading" hidden>
   <div class="load-box">
-   <small>IRON FRONT　 /　 松岭山谷</small>
+   <small id="loadingTitle">IRON FRONT　 /　 松岭山谷</small>
    <h2 id="mission"></h2>
    <div class="load-row"><span id="phase" role="status"></span><b id="percent"></b></div>
    <progress id="progress" max="100" value="0" aria-label="战场加载进度"></progress>
@@ -120,11 +149,11 @@
  <header>
   <div class="badge"><svg viewBox="0 0 48 40"><path d="M6 19h5l3-9h14l3 4 15-3v4l-14 3 2 3H6zM3 23h36l-5 9H9zm8 3 2 3h16l2-3z" fill-rule="evenodd"/></svg></div>
   <div class="brand">钢铁前线<small>IRON FRONT</small></div>
-  <div class="location"><svg viewBox="0 0 24 24"><path d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13Z M12 6a3 3 0 1 0 0 6 3 3 0 1 0 0-6" fill-rule="evenodd"/></svg>松岭山谷</div>
+  <div class="location"><svg viewBox="0 0 24 24"><path d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13Z M12 6a3 3 0 1 0 0 6 3 3 0 1 0 0-6" fill-rule="evenodd"/></svg><span id="area">松岭山谷</span></div>
  </header>
  <canvas id="compass" width="920" height="140"></canvas>
  <aside>
-  <div class="enemyCount"><i></i>剩余敌军 <b id="remaining">08</b></div>
+  <div class="enemyCount"><i></i><span id="countLabel">剩余敌军</span> <b id="remaining">08</b></div>
   <button id="sound" aria-label="切换音效 (M)" title="音效 M"><svg viewBox="0 0 24 24"><path d="M3 9h4l6-5v16l-6-5H3z"/><path id="wave" fill="none" stroke="currentColor" stroke-width="2" d="M16 8q4 4 0 8M19 5q7 7 0 14"/></svg></button>
   <button id="pause" aria-label="暂停 (P)" title="暂停 P"><svg viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg></button>
  </aside>
@@ -174,14 +203,15 @@
   <button id="fix" hidden>按住抢修</button>
  </div>
 </div>
-<section id="menu" hidden><div><small>IRON FRONT　 /　 松岭山谷</small><h1 id="headline"></h1><p id="result"></p><button id="resume">继续战斗</button><button id="restart">重新开始</button><button id="leave">返回主页</button></div></section>
+<section id="menu" hidden><div><small id="menuTitle">IRON FRONT　 /　 松岭山谷</small><h1 id="headline"></h1><p id="debrief" hidden></p><p id="result"></p><button id="resume">继续战斗</button><button id="restart">重新开始</button><button id="leave">返回主页</button></div></section>
 <div id="atlas" hidden>
-  <div class="mapHead"><strong>松岭山谷</strong><span>战区全图　2 × 2 km</span><b>北 ↑</b></div>
+  <div class="mapHead"><strong id="mapTitle">松岭山谷</strong><span>战区全图　2 × 2 km</span><b>北 ↑</b></div>
   <canvas id="mapView" width="1000" height="1000"></canvas>
-  <div class="mapKey"><span>▲ 本车</span><span>◆ 敌军</span><span>▰ 桥梁</span><span class="desktop-only">松开 Tab 返回</span><span class="touch-only">轻点返回</span></div>
+  <div class="mapKey"><span>▲ 本车</span><span>◆ 敌军</span><span id="legend">▰ 桥梁</span><span class="desktop-only">松开 Tab 返回</span><span class="touch-only">轻点返回</span></div>
 </div>
 <script src="assets/three.min.js"></script>
 <script src="scene.js"></script>
+<script src="campaign.js"></script>
 <script src="impacts.js"></script>
 <script src="world.js"></script>
 <script src="collision.js"></script>

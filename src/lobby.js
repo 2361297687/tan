@@ -14,10 +14,20 @@
     screen('config');
     $('config').scrollTop = 0;
   };
+  function selectMode(story) {
+    $('story').hidden = !story;
+    $('custom').hidden = story;
+    $('storyTab').setAttribute('aria-pressed', String(story));
+    $('customTab').setAttribute('aria-pressed', String(!story));
+    $('config').scrollTop = 0;
+  }
+  $('storyTab').onclick = () => selectMode(true);
+  $('customTab').onclick = () => selectMode(false);
   $('back').onclick = () => screen('home');
   $('leave').onclick = () => {
     screen('home');
     clearBattle();
+    switchMap(false);
   };
   $('homeSound').onclick = toggleAudio;
   $('guideButton').onclick = () => $('guide').showModal();
@@ -108,26 +118,32 @@
 
   $('retry').onclick = () => {
     clearBattle();
+    switchMap(false);
     screen('config');
   };
-  $('enter').onclick = async () => {
+  $('enter').onclick = () => launch(false);
+  $('launchStory').onclick = () => launch(true);
+  async function launch(story) {
     if (mode !== 'config') return;
     screen('loading');
     $('retry').hidden = true;
-    const card = cards[deployment.variant];
+    const card = cards[story ? 0 : deployment.variant];
+    const area = story ? '赤峰平原' : '松岭山谷';
+    $('loadingTitle').textContent = story ? '第一关　 /　 初露锋芒' : 'IRON FRONT　 /　 松岭山谷';
     const name = card.querySelector('b').textContent + '-' + card.querySelector('small').textContent;
     $('vehicleName').textContent = name;
-    $('mission').textContent = name + '　/　敌军 ' + deployment.count + ' 辆';
+    $('mission').textContent =
+      name + '　/　敌军 ' + (story ? chapterStarts.length - 1 : deployment.count) + ' 辆';
     try {
       await progress(4, '准备战场资源');
       await resources;
       await progress(15, '部署战车');
-      reset('loading');
+      reset('loading', story);
       await progress(28, '生成出生点附近的地形');
       steer(0);
       const pending = queue.length;
       while (queue.length) {
-        await progress(42 + Math.round(32 * (1 - queue.length / pending)), '加载松岭山谷');
+        await progress(42 + Math.round(32 * (1 - queue.length / pending)), '加载' + area);
         streamWorld(player, 0);
       }
       await progress(78, '准备光照与材质');
@@ -143,5 +159,5 @@
       $('phase').textContent = '战场加载失败，请返回配置重试。';
       $('retry').hidden = false;
     }
-  };
+  }
 })();

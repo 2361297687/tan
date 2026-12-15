@@ -14,11 +14,13 @@ const crossing = (x) => clamp(Math.round(x / 360), -2, 2) * 360;
 const roadBend = (z) => smooth(63, 131, abs(z)) * (16 * sin(z * 0.026) + 7 * sin(z * 0.049));
 const sideBend = (x) => 16 * sin(x * 0.018) + 9 * cos(x * 0.032);
 function roadDistance(x, z) {
+  if (campaign) return ringRoad(x, z);
   const dx = abs(x - roadBend(z) - crossing(x - roadBend(z)));
   const dz = abs(z - sideBend(x) - 150 - 300 * Math.round((z - sideBend(x) - 150) / 300));
   return dx < dz ? -dx : dz;
 }
 function terrainHeight(x, z) {
+  if (campaign) return plainHeight(x, z);
   const bank = abs(z - river(x));
   // A shallow channel and a rounded bank meet the dry plain at y=1.5.
   // The deck has its own elevation and never pulls the riverbed upwards.
@@ -53,6 +55,11 @@ function wadingFactor(depth) {
   return 1 - 0.57 * smooth(0, channelDepth, depth);
 }
 function forestDensity(x, z) {
+  if (campaign) {
+    const r = hypot(x, z);
+    const grove = 0.22 + 0.23 * sin(x * 0.034 + z * 0.026) + 0.28 * cos(z * 0.047 - x * 0.014);
+    return smooth(146, 216, r) * clamp(grove, 0.11, 0.72);
+  }
   return clamp(
     0.46 +
       0.26 * sin(x * 0.032 + z * 0.017) +
@@ -70,7 +77,7 @@ function sequence(x, z) {
     return a + ((b - a) * n) / 4294967296;
   };
 }
-const villages = [
+let villages = [
   ['桥头村', 0, 52],
   ['松溪镇', -360, 155],
   ['河湾村', 360, -156],
@@ -89,7 +96,7 @@ const villages = [
   ['北岸村', 0, -104],
 ];
 // Collision metadata is always available, even to vehicles in unloaded tiles.
-const obstacles = [],
+let obstacles = [],
   objectsByTile = new Map();
 const tileIndex = (n) => Math.round(n / tileSize);
 const tileKey = (x, z) => x + ',' + z;
@@ -125,7 +132,7 @@ function nearby(x, z) {
   return objectsByTile.get(tileKey(tileIndex(x), tileIndex(z))) || [];
 }
 // The trees are generated once per tile. The same records feed instancing and physics.
-const woodland = new Map();
+let woodland = new Map();
 function treesIn(ix, iz) {
   const key = tileKey(ix, iz);
   if (woodland.has(key)) return woodland.get(key);
@@ -138,6 +145,13 @@ function treesIn(ix, iz) {
         if (group?.some((o) => hypot(x - o.x, z - o.z) < o.r + 2)) return;
       }
     if (trees.some((t) => hypot(t.x - x, t.z - z) < 2.3)) return;
+    if (
+      campaign &&
+      (hypot(x, z) < 149 ||
+        (abs(x) < 27 && z > 146 && z < 380) ||
+        chapterStarts.some(([sx, sz]) => hypot(sx - x, sz - z) < 10))
+    )
+      return;
     const y = terrainHeight(x, z) - 0.38;
     trees.push({
       kind: 'tree',
@@ -152,7 +166,7 @@ function treesIn(ix, iz) {
       r: height * 0.019,
     });
   }
-  if (iz === 0)
+  if (!campaign && iz === 0)
     for (const center of bridgeXs)
       if (tileIndex(center) === ix)
         for (const side of [-1, 1])
@@ -166,12 +180,17 @@ function treesIn(ix, iz) {
   for (let i = 0; i < 155; i++) {
     const x = ix * tileSize + roll(-50, 50),
       z = iz * tileSize + roll(-50, 50);
-    if (abs(z - river(x)) < 27 || abs(roadDistance(x, z)) < 9 || roll() > forestDensity(x, z) ** 1.5)
+    if (
+      (!campaign && abs(z - river(x)) < 27) ||
+      abs(roadDistance(x, z)) < 9 ||
+      roll() > forestDensity(x, z) ** 1.5
+    )
       continue;
     if (
-      (abs(x - crossing(x)) < 14 && abs(z) < 78) ||
-      hypot(x - 22, z - 35) < 4.6 ||
-      hypot(x + 14, z + 44) < 4.6
+      !campaign &&
+      ((abs(x - crossing(x)) < 14 && abs(z) < 78) ||
+        hypot(x - 22, z - 35) < 4.6 ||
+        hypot(x + 14, z + 44) < 4.6)
     )
       continue;
     plant(x, z, roll(7, 18), roll(0, 2 * pi), Math.floor(roll(0, 3)), roll(0.67, 1.08));
@@ -678,7 +697,8 @@ function terrainMesh(cx, cz, level) {
       const x = xs[i],
         z = zs[j],
         cut = marks ? craterAt(x, z, marks) : 0;
-      const y = terrainHeight(x, z) + cut,
+      // The permanent summit replaces the inner terrain grid.
+      const y = (campaign && hypot(x, z) < peakLimit ? 5 : terrainHeight(x, z)) + cut,
         road = roadDistance(x, z);
       cuts.push(cut);
       coords.push(x, y, z);
@@ -819,7 +839,7 @@ function loadTile(ix, iz, level) {
   const bindings = [...treesIn(ix, iz)];
   g.userData.sprays = [];
   g.add(land);
-  if (abs(cz) <= 100) {
+  if (!campaign && abs(cz) <= 100) {
     const surface = new T.Mesh(waterPlane, water);
     surface.position.set(cx, waterY, cz);
     surface.receiveShadow = true;
@@ -828,7 +848,7 @@ function loadTile(ix, iz, level) {
     surface.renderOrder = 2;
     g.add(surface);
   }
-  if (iz === 0)
+  if (!campaign && iz === 0)
     for (const x of bridgeXs)
       if (tileIndex(x) === ix) {
         const bridge = bridgeAsset.clone();
@@ -843,7 +863,7 @@ function loadTile(ix, iz, level) {
       }
   const shades = [],
     stones = [];
-  const shore = shoreStones.get(tileKey(ix, iz));
+  const shore = !campaign && shoreStones.get(tileKey(ix, iz));
   let shoreBatches = null;
   if (shore) {
     const near = detailBatch(g, rocks[0], rockMat, shore.length);
@@ -937,7 +957,11 @@ function growGrass(x, z) {
   for (let i = 0; i < clumpsPerCell; i++) {
     const px = x + roll(-10, 10),
       pz = z + roll(-10, 10);
-    if (abs(pz - river(px)) < 21 || abs(roadDistance(px, pz)) < roll(3.9, 5.6)) continue;
+    if (
+      (campaign ? hypot(px, pz) < 133 : abs(pz - river(px)) < 21) ||
+      abs(roadDistance(px, pz)) < roll(3.9, 5.6)
+    )
+      continue;
     const h = roll(0.28, 0.94),
       light = roll(0.39, 0.91);
     place(
@@ -1243,6 +1267,7 @@ function routeHeading(u, p) {
   return angle;
 }
 function terrainBlocked(x, z, radius = 2.35) {
+  if (campaign && hypot(x, z) < peakLimit + radius) return true;
   if (max(abs(x), abs(z)) > extent - radius) return true;
   return nearbySolids(x, z, radius, (o) => {
     const dx = x - o.x,
@@ -1264,7 +1289,10 @@ function atlasBase() {
         h = terrainHeight(a, b),
         woods = forestDensity(a, b);
       const light = 35 + h * 0.49 - woods * 14 + (h - terrainHeight(a - 6, b - 6)) * 2;
-      c.fillStyle = 'hsl(' + (85 + woods * 58 - h) + ',20%,' + light + '%)';
+      if (campaign && hypot(a, b) < 158) {
+        const v = clamp(50 - 0.28 * h + (h - terrainHeight(a - 5, b - 5)) * 2, 13, 62);
+        c.fillStyle = 'hsl(25,19%,' + v + '%)';
+      } else c.fillStyle = 'hsl(' + (85 + woods * 58 - h) + ',20%,' + light + '%)';
       c.fillRect(x, y, 4, 4);
     }
   c.translate(500, 500);
@@ -1276,24 +1304,28 @@ function atlasBase() {
     c.lineWidth = width;
     c.stroke();
   }
-  stroke((x) => [x, river(x)], '#76bfcd', 42);
-  stroke((x) => [x, river(x)], '#347f99', 34);
-  for (let z = -750; z <= 750; z += 300) stroke((x) => [x, z + sideBend(x)], '#d5c298', 7);
-  for (const x of bridgeXs) stroke((z) => [x + roadBend(z), z], '#dfcda3', 8);
+  if (campaign) chapterMap(c);
+  else {
+    stroke((x) => [x, river(x)], '#76bfcd', 42);
+    stroke((x) => [x, river(x)], '#347f99', 34);
+    for (let z = -750; z <= 750; z += 300) stroke((x) => [x, z + sideBend(x)], '#d5c298', 7);
+    for (const x of bridgeXs) stroke((z) => [x + roadBend(z), z], '#dfcda3', 8);
+  }
   for (const o of obstacles)
     if (o.kind !== 'rock') {
       c.fillStyle = '#1b2827';
       c.fillRect(o.x - 6, o.z - 5, 12, 10);
     }
-  for (const x of bridgeXs) {
-    c.fillStyle = '#172527';
-    c.fillRect(x - 12, -33, 24, 66);
-    c.fillStyle = '#ffce62';
-    c.fillRect(x - 7, -31, 14, 62);
-  }
+  if (!campaign)
+    for (const x of bridgeXs) {
+      c.fillStyle = '#172527';
+      c.fillRect(x - 12, -33, 24, 66);
+      c.fillStyle = '#ffce62';
+      c.fillRect(x - 7, -31, 14, 62);
+    }
   c.strokeStyle = '#e7d9b5';
   c.lineWidth = 7;
   c.strokeRect(-1000, -1000, 2000, 2000);
   return map;
 }
-const reliefMap = atlasBase();
+let reliefMap = atlasBase();

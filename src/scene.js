@@ -163,6 +163,7 @@ function distanceTextures(shader, terrain = false) {
     }
   ` + shader.fragmentShader.replaceAll('texture2D(', 'surfaceSample(');
 }
+const volcanicSoil = { value: 0 };
 const earth = new T.MeshPhongMaterial({
   map: grass,
   vertexColors: true,
@@ -173,10 +174,11 @@ earth.onBeforeCompile = (shader) => {
   shader.vertexShader =
     'attribute float cut; varying float vCut;\n' +
     shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vCut=cut;');
+  shader.uniforms.volcanicSoil = volcanicSoil;
   shader.uniforms.dirt = { value: soil };
   shader.uniforms.relief = { value: grit };
   shader.fragmentShader =
-    'varying float vCut; uniform sampler2D dirt, relief;\n' +
+    'varying float vCut; uniform float volcanicSoil; uniform sampler2D dirt, relief;\n' +
     shader.fragmentShader
       .replace(
         '#include <map_fragment>',
@@ -207,6 +209,10 @@ earth.onBeforeCompile = (shader) => {
      if(fineDetail>0.)meadow*=mix(1.,.83+.81*texture2D(map,world*.59).g,fineDetail);
      gravel*=1.-rut*(.27+.24*grooves);
      gravel=mix(gravel,meadow,.58*smoothstep(.15,.38,turf.g)*(1.-smoothstep(.15,.95,across)));
+     if(volcanicSoil>0.5){
+       float ash=1.-smoothstep(119.,162.,length(world)+gritNormal.x*5.);
+       meadow=mix(meadow,gravel*vec3(.58,.48,.42),ash);
+     }
      float scorched=smoothstep(.005,.12,abs(vCut)+.018*(pebbles.r-.32));
      vec3 exposed=pebbles*vec3(.57,.39,.25)*(.53+gritNormal.r*.24);
      exposed*=mix(.32,1.38,smoothstep(-.58,.18,vCut));
@@ -563,7 +569,14 @@ function vehicleFinish(mesh, id, variant = 0) {
 
   m.onBeforeCompile = (shader) => {
     shader.uniforms.livery = {
-      value: [new V(1, 1, 1), new V(3.7, 1.9, 0.99), new V(0.84, 1.38, 3.2)][variant],
+      value: [
+        new V(1, 1, 1),
+        new V(3.7, 1.9, 0.99),
+        new V(0.84, 1.38, 3.2),
+        new V(3.2, 0.33, 0.26),
+        new V(0.42, 0.52, 0.64),
+        new V(2.35, 2.55, 2.2),
+      ][variant],
     };
     shader.uniforms.dents = { value: dents };
     shader.uniforms.hammer = { value: grit };
@@ -899,7 +912,7 @@ function copyEnemy(source) {
   }
   const surfaces = source.surfaces.map((m) => {
     const mesh = copies.get(m);
-    vehicleFinish(mesh, mesh.userData.module);
+    vehicleFinish(mesh, mesh.userData.module, source.variant);
     return mesh;
   });
   scene.add(body);
@@ -908,6 +921,7 @@ function copyEnemy(source) {
     turret: modules.turret,
     gun: modules.gun,
     enemy: true,
+    variant: source.variant,
     modules,
     surfaces,
     label: copies.get(source.label),
@@ -919,7 +933,7 @@ function tank(enemy, variant = 0) {
     hull = group(body),
     turret = group(body, 0, 1.72, -0.32),
     gun = group(turret, 0, 0.48, -1.26);
-  const base = enemy ? 0xf6b09c : 0xffffff,
+  const base = enemy && !variant ? 0xf6b09c : 0xffffff,
     edge = enemy ? 0x735247 : [0x555940, 0x90734a, 0x495e72][variant],
     dark = 0x242722,
     rubber = 0x20211f;
@@ -1032,6 +1046,25 @@ function tank(enemy, variant = 0) {
         box(hull, 0xe0e2db, s * 1.47, 1.564, -2.32 + 0.26 * i, 0.91, 0.02, 0.22);
       }
     }
+    if (variant === 3) {
+      for (const z of [-2.6, -2.2, -1.8])
+        box(track, 0xffd38d, 2.04 * s, 1.23, z, 0.06, 0.6, 0.16).rotation.x = 0.4;
+      box(hull, base, s * 1.53, 1.66, -2.26, 0.68, 0.22, 1.9, paint).rotation.x = -0.14;
+    } else if (variant === 4) {
+      for (const z of [-2.35, -0.78, 0.78, 2.35]) {
+        box(track, base, 2.04 * s, 1.04, z, 0.28, 1.04, 1.48, paint);
+        for (let k = -2; k <= 2; k++)
+          box(track, 0x4b4846, 2.19 * s, 1.07, z + k * 0.25, 0.06, 0.72, 0.065);
+        box(track, 0xff7b21, 2.19 * s, 1.41, z, 0.05, 0.12, 1.47);
+      }
+      box(hull, base, s * 1.45, 1.7, -1.5, 1.04, 0.4, 3.3, paint);
+    } else if (variant === 5) {
+      box(track, base, s * 2.04, 1.36, 0, 0.12, 0.42, 6.4, paint);
+      for (const z of [-2, 2]) {
+        cyl(hull, 0x465047, 1.54 * s, 1.81, z, 0.25, 1.55, 'z');
+        for (const k of [-0.54, 0.54]) cyl(hull, 0xb6422a, 1.54 * s, 1.81, z + k, 0.265, 0.16, 'z');
+      }
+    }
     bake(track, true);
     cyl(engine, dark, s * 0.94, 0.98, 3.21, 0.21, 0.42, 'z');
     cyl(engine, 0x10100e, s * 0.94, 0.98, 3.43, 0.15, 0.02, 'z');
@@ -1056,23 +1089,42 @@ function tank(enemy, variant = 0) {
   plate(
     turret,
     base,
-    variant === 1
+    variant === 3
       ? [
-          [0, 1.46, 1.49, 0.24],
-          [0.28, 1.72, 1.74, 0.3],
-          [1.04, 1.55, 1.48, 0.23],
+          [0, 1.16, 1.4, 0.52],
+          [0.23, 1.51, 1.79, 0.66],
+          [1, 1.08, 1.12, 0.39],
         ]
-      : variant === 2
+      : variant === 4
         ? [
-            [0, 1.22, 1.48, 0.63],
-            [0.32, 1.78, 1.97, 0.86],
-            [1, 1.15, 1.32, 0.47],
+            [0, 1.6, 1.55, 0.22],
+            [0.15, 1.78, 1.7, 0.18],
+            [1.05, 1.74, 1.54, 0.18],
           ]
-        : [
-            [0, 1.39, 1.49, 0.49],
-            [0.42, 1.68, 1.78, 0.54],
-            [1.02, 1.24, 1.39, 0.45],
-          ],
+        : variant === 5
+          ? [
+              [0, 1.2, 1.4, 0.61],
+              [0.28, 1.62, 1.7, 0.95],
+              [0.71, 1.56, 1.62, 0.91],
+              [1, 1.24, 1.37, 0.72],
+            ]
+          : variant === 1
+            ? [
+                [0, 1.46, 1.49, 0.24],
+                [0.28, 1.72, 1.74, 0.3],
+                [1.04, 1.55, 1.48, 0.23],
+              ]
+            : variant === 2
+              ? [
+                  [0, 1.22, 1.48, 0.63],
+                  [0.32, 1.78, 1.97, 0.86],
+                  [1, 1.15, 1.32, 0.47],
+                ]
+              : [
+                  [0, 1.39, 1.49, 0.49],
+                  [0.42, 1.68, 1.78, 0.54],
+                  [1.02, 1.24, 1.39, 0.45],
+                ],
     0,
   );
   for (let s of [-1, 1]) {
@@ -1087,7 +1139,24 @@ function tank(enemy, variant = 0) {
       box(turret, dark, s * i, 0.53, 2.02, 0.065, 0.66, 0.05);
       box(turret, 0x858470, s * i, 0.56, 2.056, 0.107, 0.12, 0.04);
     }
-    if (variant === 1) {
+    if (variant === 3) {
+      box(turret, base, s * 1.36, 0.55, 0.12, 0.26, 0.87, 1.97, paint).rotation.z = s * 0.54;
+      box(turret, 0xffc266, s * 1.51, 0.61, 0.12, 0.06, 0.85, 0.23).rotation.z = s * 0.54;
+      box(turret, dark, s * 1.31, 0.97, 1.32, 0.18, 0.12, 1.45).rotation.x = -0.33;
+    } else if (variant === 4) {
+      for (let i = -1; i <= 1; i++) {
+        box(turret, base, s * 1.81, 0.7, i * 0.92, 0.32, 1.05, 0.85, paint);
+        box(turret, 0xef7029, s * 1.98, 0.83, i * 0.92, 0.03, 0.22, 0.83);
+        box(turret, dark, s * 1.98, 0.48, i * 0.92, 0.04, 0.12, 0.71);
+      }
+      box(turret, base, s * 1.12, 1.18, 1.07, 0.94, 0.41, 0.76, paint);
+      box(turret, 0xed7327, s * 1.2, 0.64, -1.69, 0.54, 0.25, 0.14);
+    } else if (variant === 5) {
+      cyl(turret, base, s * 1.51, 0.65, 0.3, 0.33, 1.5, 'z', paint);
+      for (const z of [-0.23, 0.71]) cyl(turret, 0xac2f1f, s * 1.51, 0.65, z, 0.345, 0.15, 'z');
+      cyl(turret, edge, s * 0.61, 1.24, 0.07, 0.39, 0.26);
+      cyl(turret, base, s * 0.61, 1.38, 0.07, 0.42, 0.08, 'y', paint);
+    } else if (variant === 1) {
       for (let i = -2; i <= 2; i++) {
         box(turret, base, s * 1.69, 0.6, i * 0.57, 0.32, 0.8, 0.54, paint);
         box(turret, edge, s * 1.85, 0.76, i * 0.57, 0.04, 0.12, 0.49);
@@ -1128,7 +1197,7 @@ function tank(enemy, variant = 0) {
   const ctx = c.getContext('2d');
   ctx.fillStyle = '#efeada';
   ctx.font = 'bold 58px monospace';
-  ctx.fillText(enemy ? '18' : '0' + (variant + 1), 29, 53);
+  ctx.fillText(enemy ? (variant ? String(variant * 10 + 1) : '18') : '0' + (variant + 1), 29, 53);
   const label = new T.Mesh(
     new T.PlaneGeometry(0.71, 0.355),
     new T.MeshBasicMaterial({ map: new T.CanvasTexture(c), transparent: true }),

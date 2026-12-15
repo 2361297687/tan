@@ -8,7 +8,10 @@ const fleet = [player],
   foes = [],
   units = [],
   // The water shader needs a constant array length even when the roster changes.
-  wakes = Array.from({ length: reserve.length + 1 }, () => new T.Vector4());
+  wakes = Array.from(
+    { length: Math.max(reserve.length + 1, chapterStarts.length) },
+    () => new T.Vector4(),
+  );
 const keys = new Set(),
   rounds = [],
   particles = [];
@@ -41,13 +44,27 @@ const gunAxis = new V(),
   temp = new V(),
   flash = new T.PointLight(0xffa638, 0, 16);
 scene.add(flash);
-for (const e of reserve) {
+function attachMarker(e) {
   e.body.visible = false;
   e.marker = document.createElement('div');
   e.marker.hidden = true;
   e.marker.className = 'marker';
   e.marker.innerHTML = '<i></i><div></div><span></span>';
   $('markers').append(e.marker);
+}
+reserve.forEach(attachMarker);
+let chapterFleet;
+function makeChapterFleet() {
+  const templates = new Map();
+  return chapterStarts.slice(1).map((_, i) => {
+    const profile = chapterTypes[i % chapterTypes.length];
+    const source = templates.get(profile);
+    const e = source ? copyEnemy(source) : tank(true, profile.variant);
+    if (!source) templates.set(profile, e);
+    e.profile = profile;
+    attachMarker(e);
+    return e;
+  });
 }
 // Arcade balance values. Each hit consumes one of three armor segments in that zone.
 const zones = {
@@ -82,7 +99,15 @@ function resetArmor(u) {
     showDamage(u, id, 0);
   }
 }
-function applyHit(u, id, collisionLoss = 0, notify = true, localPoint = null, throughWater = false) {
+function applyHit(
+  u,
+  id,
+  collisionLoss = 0,
+  notify = true,
+  localPoint = null,
+  throughWater = false,
+  shotDamage = 14,
+) {
   if (!u.hp) return;
   const zone = zones[id],
     before = u.wear[id];
@@ -94,7 +119,7 @@ function applyHit(u, id, collisionLoss = 0, notify = true, localPoint = null, th
       Math.round(
         collisionLoss
           ? collisionLoss * (1 - absorbed * 0.45)
-          : (u.enemy ? 44 : 14) * (1 - absorbed) * (throughWater ? 0.5 : 1),
+          : (u.enemy ? 44 : shotDamage) * (1 - absorbed) * (throughWater ? 0.5 : 1),
       ),
     ),
   );
@@ -275,26 +300,33 @@ function clearBattle() {
   }
   units.length = foes.length = 0;
 }
-function reset(nextMode = 'play') {
+function reset(nextMode = 'play', story = campaign) {
   clearBattle();
+  switchMap(story);
   initializeRoutes();
   navGoal = -1;
-  player = fleet[deployment.variant] ??= tank(false, deployment.variant);
-  foes.push(...reserve.slice(0, deployment.count));
+  const variant = campaign ? 0 : deployment.variant;
+  player = fleet[variant] ??= tank(false, variant);
+  if (campaign) {
+    chapterFleet ??= makeChapterFleet();
+    foes.push(...chapterFleet);
+  } else foes.push(...reserve.slice(0, deployment.count));
   units.push(player, ...foes);
-  const starts = [
-    [deployment.x, deployment.z, 0],
-    [-14, -44, 2.8],
-    [22, 35, -1.9],
-    [-141, 106, 1],
-    [355, -158, -2.8],
-    [-360, -275, 2.2],
-    [648, 392, -1.1],
-    [-625, 560, 0.35],
-    [70, -735, 2.94],
-    [765, -632, -2.1],
-    [-585, -722, 2.45],
-  ];
+  const starts = campaign
+    ? chapterStarts
+    : [
+        [deployment.x, deployment.z, 0],
+        [-14, -44, 2.8],
+        [22, 35, -1.9],
+        [-141, 106, 1],
+        [355, -158, -2.8],
+        [-360, -275, 2.2],
+        [648, 392, -1.1],
+        [-625, 560, 0.35],
+        [70, -735, 2.94],
+        [765, -632, -2.1],
+        [-585, -722, 2.45],
+      ];
   units.forEach((u, i) => {
     const [sx, sz, angle] = starts[i];
     const { x, z } = freeSpawn(u, sx, sz, angle);
@@ -303,6 +335,7 @@ function reset(nextMode = 'play') {
       z,
       angle,
       bearing: i ? angle : 0,
+      alerted: false,
       nextRoute: 0,
       orbit: 1,
       bumpUntil: 0,
@@ -315,7 +348,7 @@ function reset(nextMode = 'play') {
       stuck: 0,
       hp: 100,
       speed: 0,
-      wait: i ? 9 + i * 2 : 0,
+      wait: i ? (campaign ? 1.6 : 9 + i * 2) : 0,
       kick: 0,
     });
     u.previousX = x;
@@ -332,7 +365,7 @@ function reset(nextMode = 'play') {
   repairTime = warningUntil = 0;
   $('warning').textContent = '';
   yaw = 0;
-  pitch = 0.145;
+  pitch = campaign ? 0.066 : 0.145;
   ride = travelPhase = scopePitch = 0;
   boomLength = 1;
   scoped = false;
@@ -401,7 +434,16 @@ function stop(state) {
   if (document.pointerLockElement) document.exitPointerLock();
   $('menu').hidden = false;
   $('resume').hidden = state !== 'paused';
-  $('headline').textContent = { paused: '战斗暂停', victory: '山谷已占领', defeat: '战车被击毁' }[state];
+  $('headline').textContent = {
+    paused: '战斗暂停',
+    victory: campaign ? '初露锋芒 · 通关' : '山谷已占领',
+    defeat: '战车被击毁',
+  }[state];
+  $('debrief').hidden = !campaign;
+  $('debrief').textContent =
+    state === 'victory'
+      ? '赤峰哨站：环山公路已畅通。第一支车队正驶入南麓镇。'
+      : '任务目标　消灭赤峰周围全部 12 辆敌车';
   $('result').textContent =
     '已击毁 ' +
     foes.filter((u) => !u.hp).length +
@@ -682,12 +724,24 @@ function trace(from, dir, limit) {
 }
 function enemyAI(u, dt, i) {
   const d = distance(player, u);
+  // Each patrol has its own trigger. No shared target state or remote retaliation.
+  if (u.profile) {
+    if (d > alertRadius) {
+      if (u.alerted) {
+        u.alerted = false;
+        u.speed = u.throttle = u.stuck = u.nextRoute = u.reverseUntil = 0;
+        u.wait = max(1.6, u.wait);
+      }
+      return;
+    }
+    u.alerted = true;
+  }
   const wanted = atan2(player.x - u.x, u.z - player.z);
   const maxTurn = dt * traverseSpeed * rotationFactor[u.wear.turret];
   u.bearing += clamp(wrap(wanted - u.bearing), -maxTurn, maxTurn);
   const movement = mobility(u);
   const crossingNeeded =
-    abs(u.z - river(u.x)) < 75 || (u.z - river(u.x)) * (player.z - river(player.x)) < 0;
+    !campaign && (abs(u.z - river(u.x)) < 75 || (u.z - river(u.x)) * (player.z - river(player.x)) < 0);
   const follow = d > 48 || (crossingNeeded && d > 26);
   if (follow && (u.nextRoute === undefined || clock >= u.nextRoute || u.lastGoal !== navGoal)) {
     u.course = routeHeading(u, player);
@@ -706,9 +760,9 @@ function enemyAI(u, dt, i) {
           Math.sqrt(wadingFactor(waterDepth(u.x, u.z))) *
           clamp(angleError, -dt * 0.95, dt * 0.95),
       );
-  const cruise = d > 175 ? 6.8 : 3.3;
+  const cruise = u.profile?.speed ?? (d > 175 ? 6.8 : 3.3);
   const requestedSpeed =
-    clock < 4
+    !campaign && clock < 4
       ? 0
       : movement *
         (backing ? -3.6 : cruise * (follow ? max(0, cos(min(pi, abs(angleError) * 1.55))) : 1));
@@ -718,7 +772,7 @@ function enemyAI(u, dt, i) {
   drive(u, dt);
   if (
     !backing &&
-    clock > 4 &&
+    (campaign || clock > 4) &&
     movement &&
     abs(turn) < dt * 0.05 &&
     hypot(u.x - oldX, u.z - oldZ) < dt * 0.4
@@ -876,7 +930,7 @@ function shoot(u, target) {
   m.position.copy(from);
   scene.add(m);
   const dir = u.enemy ? target.clone().sub(from).normalize() : gunAxis.clone();
-  const velocity = scatterShot(u, dir).multiplyScalar(u.enemy ? 64 : 112);
+  const velocity = scatterShot(u, dir).multiplyScalar(u.profile?.shotSpeed ?? (u.enemy ? 64 : 112));
   const trail = new T.Mesh(streakGeometry, streakMaterial);
   trail.visible = false;
   m.add(trail);
@@ -988,7 +1042,15 @@ function advanceRound(r, dt) {
     }
     if (!land) {
       if (vehicle)
-        applyHit(vehicle, zone, 0, true, vehicle.modules[zone].worldToLocal(p.clone()), r.throughWater);
+        applyHit(
+          vehicle,
+          zone,
+          0,
+          true,
+          vehicle.modules[zone].worldToLocal(p.clone()),
+          r.throughWater,
+          r.u.profile?.damage,
+        );
       else {
         const o = result.object;
         if (o.kind === 'house') damageHouse(o, p);
@@ -1287,7 +1349,11 @@ function drawAtlas() {
 function hud() {
   if (!$('atlas').hidden) drawAtlas();
   instruments();
-  $('remaining').textContent = String(foes.filter((u) => u.hp).length).padStart(2, '0');
+  const alive = foes.filter((u) => u.hp).length;
+  $('countLabel').textContent = campaign ? '已击毁' : '剩余敌军';
+  $('remaining').textContent = campaign
+    ? foes.length - alive + '/' + foes.length
+    : String(alive).padStart(2, '0');
   $('hp').textContent = player.hp;
   $('health').style.width = player.hp + '%';
   $('health').style.backgroundColor = player.hp > 30 ? '' : '#ff6044';
@@ -1323,7 +1389,8 @@ function hud() {
     marker.style.left = (temp.x + 1) * 50 + '%';
     marker.style.top = 'calc(' + (1 - temp.y) * 50 + '% - 26px)';
     marker.style.setProperty('--life', e.hp + '%');
-    marker.lastChild.textContent = Math.round(d) + ' m';
+    marker.lastChild.textContent =
+      (e.profile ? (e.alerted ? '! ' : '') + e.profile.name + '  ' : '') + Math.round(d) + ' m';
   }
 }
 let last = performance.now();
@@ -1359,7 +1426,7 @@ function drawBattle(dt) {
   damage *= Math.exp(-3 * dt);
   flash.intensity *= Math.exp(-24 * dt);
   for (const u of units) {
-    if (active) {
+    if (active && (!u.profile || u.alerted)) {
       u.wait = max(0, u.wait - dt);
       u.bloom *= Math.exp(-0.77 * dt);
     }
@@ -1371,7 +1438,9 @@ function drawBattle(dt) {
     motor.frequency.value = 35 + abs(player.speed) * 2.6;
     volume.gain.value = 0.024 + abs(player.speed) * 0.004;
   }
-  if (active) routesTo(player);
+  if (campaign) summit.animate(clock);
+  if (active && (!campaign || foes.some((e) => e.hp && distance(player, e) <= alertRadius)))
+    routesTo(player);
   foes.forEach((e, i) => {
     if (player.hp && e.hp && active) enemyAI(e, dt, i);
     const gap = distance(e, player);

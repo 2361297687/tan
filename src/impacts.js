@@ -5,7 +5,7 @@
 const impactTiles = new Map(),
   craterRadius = 3.25;
 function onDeck(x, z) {
-  return abs(z) <= 28 && abs(x - crossing(x)) < 7.5;
+  return !campaign && abs(z) <= 28 && abs(x - crossing(x)) < 7.5;
 }
 function craterAt(x, z, marks = impactTiles.get(tileKey(tileIndex(x), tileIndex(z)))) {
   if (!marks) return 0;
@@ -40,7 +40,8 @@ function terrainAxis(center, steps, marks, axis, level) {
   return [...points].sort((a, b) => a - b);
 }
 function excavate(p) {
-  if (onDeck(p.x, p.z) || terrainHeight(p.x, p.z) <= waterY) return;
+  if ((campaign && hypot(p.x, p.z) < peakLimit) || onDeck(p.x, p.z) || terrainHeight(p.x, p.z) <= waterY)
+    return;
   // Coalesce repeated strikes at the same spot, including across tile seams.
   const old = impactTiles
     .get(tileKey(tileIndex(p.x), tileIndex(p.z)))
