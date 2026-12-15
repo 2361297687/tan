@@ -14,11 +14,16 @@ html = read("game.html").replace('<link rel="stylesheet" href="style.css">',
                                  '<style>\n' + read("style.css") + '</style>')
 images = {}
 for path in sorted(assets.iterdir()):
-    if path.suffix in ('.jpg', '.png') and not path.name.startswith(('fir', 'meadow.')):
-        mime = 'jpeg' if path.suffix == '.jpg' else 'png'
-        images[path.name] = f'data:image/{mime};base64,' + b64encode(path.read_bytes()).decode()
+    if path.suffix in ('.jpg', '.png', '.webp') and not path.name.startswith(('fir', 'meadow.')):
+        mime = 'jpeg' if path.suffix == '.jpg' else path.suffix[1:]
+        url = f'data:image/{mime};base64,' + b64encode(path.read_bytes()).decode()
+        source = f'src="assets/{path.name}"'
+        if source in html:
+            html = html.replace(source, f'src="{url}"')
+        else:
+            images[path.name] = url
 
-for name in ("assets/three.min.js", "scene.js", "impacts.js", "world.js", "collision.js", "destruction.js", "lighting.js", "game.js"):
+for name in ("assets/three.min.js", "scene.js", "impacts.js", "world.js", "collision.js", "destruction.js", "lighting.js", "game.js", "lobby.js"):
     code = read(name)
     if name == "assets/three.min.js":
         code = '/*\n' + read("assets/three.LICENSE.txt") + '\n*/\n' + code

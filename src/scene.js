@@ -18,6 +18,8 @@ function createRenderer() {
       powerPreference: 'high-performance',
     });
   } catch (error) {
+    $('lobby').hidden = true;
+    $('loading').hidden = false;
     $('loading').textContent = '无法启动 3D 渲染，请在支持 WebGL 的浏览器中开启硬件加速。';
     throw error;
   }
@@ -543,7 +545,7 @@ function radial() {
 const soft = radial();
 // Tank surfaces use local coordinates so scratches and dried mud stay attached
 // as each part rotates. The same shader preserves the damage tint on each zone.
-function vehicleFinish(mesh, id) {
+function vehicleFinish(mesh, id, variant = 0) {
   const m = (mesh.material = new T.MeshStandardMaterial({
     vertexColors: true,
     map: mesh.material.map,
@@ -556,6 +558,9 @@ function vehicleFinish(mesh, id) {
   m.customProgramCacheKey = () => (belt ? 'worn-belt' : 'worn-vehicle');
 
   m.onBeforeCompile = (shader) => {
+    shader.uniforms.livery = {
+      value: [new V(1, 1, 1), new V(3.7, 1.9, 0.99), new V(0.84, 1.38, 3.2)][variant],
+    };
     shader.uniforms.dents = { value: dents };
     shader.uniforms.hammer = { value: grit };
     shader.uniforms.dustMap = { value: soil };
@@ -590,7 +595,7 @@ function vehicleFinish(mesh, id) {
     }
     shader.fragmentShader =
       vary +
-      'uniform sampler2D dustMap, hammer; uniform float baseHeight; uniform vec4 dents[3];\n' +
+      'uniform vec3 livery; uniform sampler2D dustMap, hammer; uniform float baseHeight; uniform vec4 dents[3];\n' +
       shader.fragmentShader
         .replace(
           '#include <color_fragment>',
@@ -610,7 +615,7 @@ function vehicleFinish(mesh, id) {
         float alloy=smoothstep(.115,.23,vColor.r)*(1.-step(.84,vColor.r));
         vec3 finish=diffuseColor.rgb*(.69+grit.g*.85+streak*.45);
         #ifdef USE_MAP
-         finish=mix(finish,vec3(.105,.124,.079)*diffuse,.24);
+         finish=mix(finish,vec3(.105,.124,.079)*diffuse,.24)*livery;
         #endif
         float lamp=step(.90,vColor.r)*step(.68,vColor.g)*(1.-step(.72,vColor.b));
         float tail=step(.68,vColor.r)*(1.-step(.04,vColor.g));
@@ -905,13 +910,13 @@ function copyEnemy(source) {
     trim: source.trim.map((g) => copies.get(g)),
   };
 }
-function tank(enemy) {
+function tank(enemy, variant = 0) {
   const body = group(scene),
     hull = group(body),
     turret = group(body, 0, 1.72, -0.32),
     gun = group(turret, 0, 0.48, -1.26);
   const base = enemy ? 0xf6b09c : 0xffffff,
-    edge = enemy ? 0x735247 : 0x555940,
+    edge = enemy ? 0x735247 : [0x555940, 0x90734a, 0x495e72][variant],
     dark = 0x242722,
     rubber = 0x20211f;
   const shadow = new T.Mesh(
@@ -1010,6 +1015,19 @@ function tank(enemy) {
     for (let z of [1.43, 2.65]) box(track, edge, x, 1.76, z, 0.78, 0.05, 0.075);
     box(track, dark, x, 1.48, 3.41, 0.57, 0.25, 0.11);
     box(track, 0xea3418, x, 1.48, 3.48, 0.32, 0.105, 0.04);
+    if (variant === 1) {
+      for (let i = -3; i <= 3; i++) {
+        box(track, base, s * 2.05, 1.07, i * 0.87, 0.21, 0.88, 0.83, paint);
+        box(track, edge, s * 2.16, 1.36, i * 0.87, 0.045, 0.09, 0.7);
+      }
+      box(hull, base, s * 1.45, 1.65, -2.16, 0.94, 0.34, 1.97, paint);
+    } else if (variant === 2) {
+      box(track, base, s * 2.02, 1.27, 0, 0.22, 0.68, 6.32, paint).rotation.z = s * 0.28;
+      for (const i of [-1, 1]) {
+        box(track, 0xe0e2db, s * 2.145, 1.27, i * 2.32, 0.026, 0.66, 0.24).rotation.z = s * 0.28;
+        box(hull, 0xe0e2db, s * 1.47, 1.564, -2.32 + 0.26 * i, 0.91, 0.02, 0.22);
+      }
+    }
     bake(track, true);
     cyl(engine, dark, s * 0.94, 0.98, 3.21, 0.21, 0.42, 'z');
     cyl(engine, 0x10100e, s * 0.94, 0.98, 3.43, 0.15, 0.02, 'z');
@@ -1034,11 +1052,23 @@ function tank(enemy) {
   plate(
     turret,
     base,
-    [
-      [0, 1.39, 1.49, 0.49],
-      [0.42, 1.68, 1.78, 0.54],
-      [1.02, 1.24, 1.39, 0.45],
-    ],
+    variant === 1
+      ? [
+          [0, 1.46, 1.49, 0.24],
+          [0.28, 1.72, 1.74, 0.3],
+          [1.04, 1.55, 1.48, 0.23],
+        ]
+      : variant === 2
+        ? [
+            [0, 1.22, 1.48, 0.63],
+            [0.32, 1.78, 1.97, 0.86],
+            [1, 1.15, 1.32, 0.47],
+          ]
+        : [
+            [0, 1.39, 1.49, 0.49],
+            [0.42, 1.68, 1.78, 0.54],
+            [1.02, 1.24, 1.39, 0.45],
+          ],
     0,
   );
   for (let s of [-1, 1]) {
@@ -1053,8 +1083,25 @@ function tank(enemy) {
       box(turret, dark, s * i, 0.53, 2.02, 0.065, 0.66, 0.05);
       box(turret, 0x858470, s * i, 0.56, 2.056, 0.107, 0.12, 0.04);
     }
-    for (let i = -1; i <= 1; i++) box(turret, base, s * 1.56, 0.54, i * 0.65, 0.24, 0.51, 0.61, paint);
-    box(turret, 0xd8b34e, s * 1.691, 0.54, 0, 0.022, 0.48, 0.18);
+    if (variant === 1) {
+      for (let i = -2; i <= 2; i++) {
+        box(turret, base, s * 1.69, 0.6, i * 0.57, 0.32, 0.8, 0.54, paint);
+        box(turret, edge, s * 1.85, 0.76, i * 0.57, 0.04, 0.12, 0.49);
+      }
+      box(turret, base, s * 0.91, 0.65, -1.66, 0.84, 0.73, 0.48, paint).rotation.x = 0.25;
+      box(turret, base, s * 0.72, 1.1, 1.26, 1.38, 0.26, 0.68, paint);
+      cyl(turret, edge, s * 1.41, 0.52, 1.68, 0.25, 0.79);
+    } else if (variant === 2) {
+      box(turret, base, s * 1.55, 0.64, 0.16, 0.3, 0.86, 2.31, paint).rotation.z = s * 0.68;
+      for (const z of [0.35, 0.81])
+        box(turret, 0xe0e2db, s * 1.68, 0.73, z, 0.04, 0.82, 0.22).rotation.z = s * 0.68;
+      box(turret, base, s * 0.88, 0.54, -1.55, 1.11, 0.67, 0.92, paint).rotation.set(0.36, s * 0.53, 0);
+      box(turret, edge, s * 1.29, 0.64, 1.69, 0.13, 0.72, 0.75);
+      box(turret, 0xadc2d0, s * 0.63, 0.91, 1.8, 1.2, 0.05, 0.4);
+    } else {
+      for (let i = -1; i <= 1; i++) box(turret, base, s * 1.56, 0.54, i * 0.65, 0.24, 0.51, 0.61, paint);
+      box(turret, 0xd8b34e, s * 1.691, 0.54, 0, 0.022, 0.48, 0.18);
+    }
     cyl(turret, edge, s * 1.02, 0.98, 1, 0.085, 0.38);
     cyl(turret, 0x22241f, s * 1.02, 1.87, 1, 0.014, 1.64).rotation.z = -s * 0.06;
   }
@@ -1077,7 +1124,7 @@ function tank(enemy) {
   const ctx = c.getContext('2d');
   ctx.fillStyle = '#efeada';
   ctx.font = 'bold 58px monospace';
-  ctx.fillText(enemy ? '18' : '01', 29, 53);
+  ctx.fillText(enemy ? '18' : '0' + (variant + 1), 29, 53);
   const label = new T.Mesh(
     new T.PlaneGeometry(0.71, 0.355),
     new T.MeshBasicMaterial({ map: new T.CanvasTexture(c), transparent: true }),
@@ -1092,7 +1139,7 @@ function tank(enemy) {
     if (node.belt) meshes.push(...node.belt.children);
     for (const mesh of meshes) {
       mesh.userData.module = id;
-      vehicleFinish(mesh, id);
+      vehicleFinish(mesh, id, variant);
       surfaces.push(mesh);
     }
     if (node.belt) {
@@ -1117,7 +1164,7 @@ function tank(enemy) {
     }
   }
   const trim = vehicleTrim(body, turret, enemy);
-  return { body, turret, gun, enemy, modules, surfaces, label, trim };
+  return { body, turret, gun, enemy, modules, surfaces, label, trim, variant };
 }
 
 // Each vehicle owns its material tints. Damage must not recolor other tanks.

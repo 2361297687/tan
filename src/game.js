@@ -1,9 +1,14 @@
 'use strict';
-const player = tank(false),
+const deployment = { count: 8, variant: 0, x: 0, z: 57 };
+let player = tank(false);
+player.body.visible = false;
+const fleet = [player],
   firstEnemy = tank(true),
-  foes = [firstEnemy, ...Array.from({ length: 7 }, () => copyEnemy(firstEnemy))],
-  units = [player, ...foes],
-  wakes = units.map(() => new T.Vector4(0, 0, 0, 0));
+  reserve = [firstEnemy, ...Array.from({ length: 9 }, () => copyEnemy(firstEnemy))],
+  foes = [],
+  units = [],
+  // The water shader needs a constant array length even when the roster changes.
+  wakes = Array.from({ length: reserve.length + 1 }, () => new T.Vector4());
 const keys = new Set(),
   rounds = [],
   particles = [];
@@ -13,7 +18,7 @@ let active = false,
   dirty = true;
 let yaw,
   pitch,
-  mode = 'loading',
+  mode = 'home',
   clock = 0,
   recoil,
   damage,
@@ -36,8 +41,10 @@ const gunAxis = new V(),
   temp = new V(),
   flash = new T.PointLight(0xffa638, 0, 16);
 scene.add(flash);
-for (const e of foes) {
+for (const e of reserve) {
+  e.body.visible = false;
   e.marker = document.createElement('div');
+  e.marker.hidden = true;
   e.marker.className = 'marker';
   e.marker.innerHTML = '<i></i><div></div><span></span>';
   $('markers').append(e.marker);
@@ -232,7 +239,19 @@ function pose(u) {
   if (u.enemy) u.turret.rotation.y = angle - u.bearing;
   u.gun.position.z = -1.26 + u.kick * 0.53;
 }
-function reset() {
+// Use the same footprint for the deployment pin and the actual spawn.
+function freeSpawn(u, x, z, angle) {
+  const ox = clamp(x, -extent + 4, extent - 4),
+    oz = clamp(z, -extent + 4, extent - 4);
+  for (let k = 0; k < 4096; k++) {
+    const r = Math.sqrt(k);
+    x = Math.round(ox + r * cos(k * 2.4));
+    z = Math.round(oz + r * sin(k * 2.4));
+    if (!vehicleContact(u, x, z, angle)) return { x, z };
+  }
+  throw new Error('附近没有可用的出生点');
+}
+function clearBattle() {
   for (let e of [...rounds, ...particles]) removeEffect(e);
   rounds.length = particles.length = 0;
   clearPrints();
@@ -241,14 +260,23 @@ function reset() {
   resetImpacts();
   resetDestruction();
   wrecks.clear();
-  initializeRoutes();
-  navGoal = -1;
   for (const u of units) {
     restoreVehicle(u);
     u.hp = 0;
+    u.body.visible = false;
+    if (u.marker) u.marker.hidden = true;
   }
-  [
-    [0, 57, 0],
+  units.length = foes.length = 0;
+}
+function reset(nextMode = 'play') {
+  clearBattle();
+  initializeRoutes();
+  navGoal = -1;
+  player = fleet[deployment.variant] ??= tank(false, deployment.variant);
+  foes.push(...reserve.slice(0, deployment.count));
+  units.push(player, ...foes);
+  const starts = [
+    [deployment.x, deployment.z, 0],
     [-14, -44, 2.8],
     [22, 35, -1.9],
     [-141, 106, 1],
@@ -257,16 +285,12 @@ function reset() {
     [648, 392, -1.1],
     [-625, 560, 0.35],
     [70, -735, 2.94],
-  ].forEach(([x, z, angle], i) => {
-    const u = units[i];
-    if (vehicleContact(u, x, z, angle)) {
-      const ox = x,
-        oz = z;
-      for (let k = 1; k < 1024 && vehicleContact(u, x, z, angle); k++) {
-        x = ox + Math.sqrt(k) * cos(k * 2.4);
-        z = oz + Math.sqrt(k) * sin(k * 2.4);
-      }
-    }
+    [765, -632, -2.1],
+    [-585, -722, 2.45],
+  ];
+  units.forEach((u, i) => {
+    const [sx, sz, angle] = starts[i];
+    const { x, z } = freeSpawn(u, sx, sz, angle);
     Object.assign(u, {
       x,
       z,
@@ -313,7 +337,7 @@ function reset() {
   flash.intensity = 0;
   $('feedback').textContent = '';
   $('menu').hidden = true;
-  mode = 'play';
+  mode = nextMode;
   dirty = true;
   active = false;
   last = performance.now();
@@ -354,7 +378,9 @@ function boom(strength) {
 function toggleAudio() {
   muted = !muted;
   $('wave').setAttribute('d', muted ? 'M16 9l6 6m0-6-6 6' : 'M16 8q4 4 0 8M19 5q7 7 0 14');
-  if (!muted) enableAudio();
+  $('homeSound').setAttribute('aria-pressed', String(!muted));
+  $('homeSound').title = muted ? '开启音效 (M)' : '关闭音效 (M)';
+  if (!muted && mode === 'play') enableAudio();
   else audio?.suspend();
 }
 function stop(state) {
@@ -1166,8 +1192,7 @@ function armorHud() {
       ? '装填 ' + player.wait.toFixed(1) + 's'
       : '已装填';
 }
-function drawAtlas() {
-  const m = $('mapView').getContext('2d');
+function drawTerrainMap(m) {
   m.drawImage(reliefMap, 0, 0);
   m.save();
   m.strokeStyle = '#ffffff44';
@@ -1192,6 +1217,15 @@ function drawAtlas() {
     m.strokeText(name, mx, my);
     m.fillText(name, mx, my);
   }
+  m.restore();
+}
+function drawAtlas() {
+  const m = $('mapView').getContext('2d');
+  drawTerrainMap(m);
+  m.save();
+  m.lineWidth = 5;
+  m.lineJoin = 'round';
+  m.strokeStyle = '#142926cc';
   for (const e of foes)
     if (e.hp) {
       m.save();
@@ -1287,6 +1321,9 @@ function loop(now) {
     if (queue.length) streamWorld(player, 0);
     return;
   }
+  drawBattle(dt);
+}
+function drawBattle(dt) {
   dirty = false;
   if (active) clock += dt;
   recoil *= Math.exp(-10 * dt);
@@ -1318,8 +1355,4 @@ function loop(now) {
   hud();
   renderFrame();
 }
-resources.then(() => {
-  reset();
-  $('loading').hidden = true;
-  requestAnimationFrame(loop);
-});
+requestAnimationFrame(loop);

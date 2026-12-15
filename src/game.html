@@ -8,8 +8,88 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<main id="lobby">
+ <img class="valley" src="assets/front.jpg" alt="">
+ <div id="home">
+  <div class="vehicle-art"><img src="assets/hero.webp" alt=""></div>
+  <div class="mast">
+   <svg class="crest" viewBox="0 0 84 44" aria-hidden="true">
+    <path d="M0 6h19l1 6H5zm7 9h14l1 5H11zm7 8h9l2 5h-7zM84 6H65l-1 6h15zm-7 9H63l-1 5h11zm-7 8h-9l-2 5h7z"/>
+    <path fill-rule="evenodd" d="M22 3h40l-4 26-16 12-16-12zm4 3 3 21 13 10 13-10 3-21z"/>
+    <path d="m42 9 3.3 7.2 8 .8-6 5.4 1.7 7.7-7-4-7 4 1.7-7.7-6-5.4 8-.8z"/>
+   </svg>
+   <div class="utilities">
+    <button id="guideButton"><svg viewBox="0 0 24 24"><path d="M2 5q5-2 10 1 5-3 10-1v14q-5-2-10 1-5-3-10-1zM12 6v14"/></svg>操作指南</button>
+    <button id="homeSound" aria-label="游戏音效" aria-pressed="true" title="关闭音效 (M)"><svg viewBox="0 0 24 24"><path d="M3 9h4l6-5v16l-6-5H3z"/><path class="on" d="M16 8q4 4 0 8M19 5q7 7 0 14"/><path class="off" d="M16 9l6 6m0-6-6 6"/></svg></button>
+   </div>
+  </div>
+  <div class="poster">
+   <h1>钢铁前线</h1>
+   <div class="subtitle" lang="en">IRON FRONT</div>
+  </div>
+  <button class="primary" id="start">开始游戏</button>
+  <div class="base">
+   <svg viewBox="0 0 24 24"><path d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13Z M12 6a3 3 0 1 0 0 6 3 3 0 1 0 0-6" fill-rule="evenodd"/></svg>
+   松岭山谷 <span>2 × 2 KM</span><i></i><b>单人模式</b>
+  </div>
+ </div>
+ <div id="config" hidden>
+  <div class="briefing">
+   <div class="brief-head"><h2>作战部署</h2><span>DEPLOYMENT</span><button id="back">←　返回主页</button></div>
+   <div class="columns">
+    <div class="map-col">
+     <div class="heading"><h3>选择出生点</h3><button id="defaultPin">恢复默认</button></div>
+     <div class="map-box">
+      <canvas width="1000" height="1000" id="spawnMap" tabindex="0" aria-label="松岭山谷出生点，点击地图或使用方向键选择"></canvas>
+      <i id="pin"></i><span>↑ 北</span>
+     </div>
+     <div class="map-foot"><strong>松岭山谷</strong><output id="coords"></output></div>
+     <p id="pinHint" aria-live="polite"></p>
+    </div>
+    <div class="options">
+     <div class="heading"><h3><label for="count">敌方单位数量</label></h3><output for="count" id="amount"></output></div>
+     <div class="slider">
+      <button id="minus" aria-label="减少敌军">−</button>
+      <div><input type="range" min="1" max="10" id="count" step="1" value="8"><div class="ticks" aria-hidden="true"></div></div>
+      <button id="plus" aria-label="增加敌军">+</button>
+     </div>
+     <div class="heading"><h3>选择战车</h3></div>
+     <div class="models" role="group" aria-label="选择战车">
+      <button><small>01</small><img alt="" src="assets/model0.webp"><b>先锋</b><span>林地迷彩</span></button>
+      <button><small>02</small><img alt="" src="assets/model1.webp"><b>磐石</b><span>荒漠沙黄</span></button>
+      <button><small>03</small><img alt="" src="assets/model2.webp"><b>霜狼</b><span>冰川灰蓝</span></button>
+     </div>
+     <button class="primary" id="enter">进入游戏</button>
+    </div>
+   </div>
+  </div>
+ </div>
+ <div id="loading" hidden>
+  <div class="load-box">
+   <small>IRON FRONT　 /　 松岭山谷</small>
+   <h2 id="mission"></h2>
+   <div class="load-row"><span id="phase" role="status"></span><b id="percent"></b></div>
+   <progress id="progress" max="100" value="0" aria-label="战场加载进度"></progress>
+   <button hidden id="retry">返回配置</button>
+  </div>
+ </div>
+ <dialog id="guide" aria-labelledby="guideTitle">
+  <div class="heading"><h3 id="guideTitle">操作指南</h3><button id="closeGuide" aria-label="关闭">×</button></div>
+  <dl>
+   <dt>驾驶 / 转向</dt><dd>W　S　/　A　D</dd>
+   <dt>调整视角</dt><dd>移动鼠标</dd>
+   <dt>开火 / 切换 4 倍镜</dt><dd>左键 / 右键</dd>
+   <dt>抢修</dt><dd>停车后按住 R 4 秒</dd>
+   <dt>战区全图</dt><dd>按住 Tab</dd>
+   <dt>切换音效</dt><dd>M</dd>
+   <dt>暂停</dt><dd>Esc / P</dd>
+  </dl>
+  <p>首次移动或开火后敌军开始行动，击毁全部敌车即可获胜。</p>
+ </dialog>
+</main>
+
 <canvas id="world"></canvas>
-<div id="hud">
+<div id="hud" hidden>
  <div id="optics" aria-hidden="true">
   <div class="lens">
    <svg viewBox="-300 -300 600 600" fill="none">
@@ -50,7 +130,7 @@
  <div id="warning" hidden></div>
  <div id="damage"></div>
  <div id="panel">
-  <div class="line"><svg viewBox="0 0 74 34"><path d="M1 19h7l4-5h8l3-8h5V3h9v3h6l5 4h23v3H48l-2 3 10 1 8 4H1zm3 4h57l-8 9H12zm9 2 3 4h34l3-4z" fill-rule="evenodd"/></svg><strong>先锋-01</strong><span id="hp">100</span><small>/ 100</small></div>
+  <div class="line"><svg viewBox="0 0 74 34"><path d="M1 19h7l4-5h8l3-8h5V3h9v3h6l5 4h23v3H48l-2 3 10 1 8 4H1zm3 4h57l-8 9H12zm9 2 3 4h34l3-4z" fill-rule="evenodd"/></svg><strong id="vehicleName">先锋-01</strong><span id="hp">100</span><small>/ 100</small></div>
   <div class="bar"><div id="health"></div></div>
   <div id="zones" aria-label="分区护甲"></div>
   <div id="ford" hidden>
@@ -64,13 +144,12 @@
  <div id="mapHint">200 m　 ·　Tab 全图</div>
  <canvas id="radar" width="440" height="440"></canvas>
 </div>
-<section id="menu" hidden><div><small>IRON FRONT　 /　 松岭山谷</small><h1 id="headline"></h1><p id="result"></p><button id="resume">继续战斗</button><button id="restart">重新开始</button></div></section>
+<section id="menu" hidden><div><small>IRON FRONT　 /　 松岭山谷</small><h1 id="headline"></h1><p id="result"></p><button id="resume">继续战斗</button><button id="restart">重新开始</button><button id="leave">返回主页</button></div></section>
 <div id="atlas" hidden>
   <div class="mapHead"><strong>松岭山谷</strong><span>战区全图　2 × 2 km</span><b>北 ↑</b></div>
   <canvas id="mapView" width="1000" height="1000"></canvas>
   <div class="mapKey"><span>▲ 本车</span><span>◆ 敌军</span><span>▰ 桥梁</span><span>松开 Tab 返回</span></div>
 </div>
-<div id="loading">正在进入松岭山谷…</div>
 <script src="assets/three.min.js"></script>
 <script src="scene.js"></script>
 <script src="impacts.js"></script>
@@ -79,5 +158,6 @@
 <script src="destruction.js"></script>
 <script src="lighting.js"></script>
 <script src="game.js"></script>
+<script src="lobby.js"></script>
 </body>
 </html>

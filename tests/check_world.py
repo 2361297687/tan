@@ -4,6 +4,74 @@ from shutil import which
 from playwright.sync_api import sync_playwright
 
 
+def check_lobby(page):
+    assert page.is_visible("#home") and not page.is_visible("#hud")
+    page.click("#guideButton")
+    assert page.is_visible("#guide")
+    page.keyboard.press("Escape")
+    page.click("#homeSound")
+    assert page.evaluate("muted")
+    page.click("#homeSound")
+    page.click("#start")
+    page.click("#back")
+    page.click("#start")
+    assert page.evaluate("deployment") == dict(count=8, variant=0, x=0, z=57)
+    assert page.evaluate("Array.from(document.images).every(i => i.naturalWidth > 0)")
+    # Use the real canvas conversion for an obstructed point, a corner and a free point.
+    page.evaluate("""() => {
+        const map = $('spawnMap'), rect = map.getBoundingClientRect();
+        const house = obstacles.find(o => o.kind !== 'rock');
+        map.dispatchEvent(new MouseEvent('click', {
+            clientX: rect.left + rect.width * (house.x + 1000) / 2000,
+            clientY: rect.top + rect.height * (house.z + 1000) / 2000
+        }));
+    }""")
+    assert "已移至" in page.inner_text("#pinHint")
+    assert page.evaluate("!vehicleContact(player, deployment.x, deployment.z, 0)")
+    page.click("#spawnMap", position={"x": 0, "y": 0})
+    assert page.evaluate("deployment.x < -970 && deployment.z < -970")
+    assert page.evaluate("!vehicleContact(player, deployment.x, deployment.z, 0)")
+    page.click("#plus")
+    page.click("#plus")
+    assert page.is_disabled("#plus")
+    page.click("#spawnMap", position={"x": 76, "y": 55})
+    selected = page.evaluate("[deployment.x, deployment.z]")
+    assert selected[0] < -400 and selected[1] < -500
+    page.click(".models button:nth-child(3)")
+    launch(page, "霜狼-03", 10, selected)
+    page.keyboard.press("p")
+    page.click("#leave")
+    page.click("#start")
+    page.locator("#count").press("Home")
+    assert page.is_disabled("#minus")
+    page.click("#defaultPin")
+    page.click(".models button:nth-child(2)")
+    launch(page, "磐石-02", 1, [0, 57])
+    page.keyboard.press("p")
+    page.click("#leave")
+    page.click("#start")
+    page.locator("#count").press("End")
+    page.click("#minus")
+    page.click("#minus")
+    page.click(".models button:nth-child(1)")
+    launch(page, "先锋-01", 8, [0, 57])
+
+
+def launch(page, name, count, coords):
+    page.click("#enter")
+    assert page.is_visible("#loading") and not page.is_visible("#hud")
+    page.wait_for_function("mode === 'play' && !dirty", timeout=90000)
+    assert page.is_visible("#hud") and page.evaluate("$('progress').value === 100")
+    assert page.inner_text("#vehicleName") == name
+    assert int(page.inner_text("#remaining")) == count
+    assert page.evaluate("[player.x, player.z]") == coords
+    assert page.evaluate("player.variant === deployment.variant && units[0] === player")
+    assert page.evaluate("units.length") == 1 + count
+    assert page.evaluate("units.every(u => !vehicleContact(u, u.x, u.z))")
+    assert page.evaluate("fleet.every(u => u === player || !u.body.visible)")
+    assert page.evaluate("reserve.every(u => foes.includes(u) || (!u.body.visible && u.marker.hidden))")
+
+
 def main():
     folder = Path(__file__).resolve().parent
     game = folder.parent / "index.html"
@@ -18,14 +86,14 @@ def main():
         page.route("http://localhost/index.html", lambda route: route.fulfill(path=game))
         page.context.set_offline(True)
         page.goto("http://localhost/index.html")
-        page.wait_for_function("mode === 'play' && !dirty", timeout=90000)
+        check_lobby(page)
         result = 0
         for script in ("world.js", "destruction.js", "impacts.js", "visuals.js", "water.js", "detail.js"):
             result += page.evaluate((folder / script).read_text(encoding="utf-8"))
         browser.close()
     if errors:
         raise RuntimeError(errors)
-    print(f"{result} checks passed")
+    print(f"Lobby workflow and {result} gameplay checks passed")
 
 
 if __name__ == "__main__":
