@@ -5,6 +5,10 @@ const $ = (id) => document.getElementById(id),
   pi = Math.PI,
   { sin, cos, abs, hypot, max, min, atan2 } = Math,
   clamp = (x, a, b) => max(a, min(b, x));
+const touchDevice =
+  matchMedia('(pointer: coarse)').matches ||
+  (navigator.maxTouchPoints > 0 && !matchMedia('(hover: hover)').matches);
+document.documentElement.classList.toggle('touch', touchDevice);
 let seed = 706;
 function rand(a = 0, b = 1) {
   seed = (seed * 16807) % 2147483647;
@@ -14,7 +18,7 @@ function createRenderer() {
   try {
     return new T.WebGLRenderer({
       canvas: $('world'),
-      antialias: true,
+      antialias: !touchDevice,
       powerPreference: 'high-performance',
     });
   } catch (error) {
@@ -92,7 +96,7 @@ const sun = new T.DirectionalLight(0xffe0a7, 4.65);
 sun.castShadow = true;
 Object.assign(sun.shadow.camera, { left: -37, right: 37, top: 37, bottom: -37, near: 1, far: 230 });
 const shadowSize = min(
-  innerWidth * devicePixelRatio > 1600 ? 3072 : 2048,
+  touchDevice ? 1536 : innerWidth * devicePixelRatio > 1600 ? 3072 : 2048,
   renderer.capabilities.maxTextureSize,
 );
 sun.shadow.mapSize.set(shadowSize, shadowSize);

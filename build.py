@@ -10,8 +10,10 @@ assets = src / "assets"
 def read(filename):
     return (src / filename).read_text(encoding="utf-8")
 
-html = read("game.html").replace('<link rel="stylesheet" href="style.css">',
-                                 '<style>\n' + read("style.css") + '</style>')
+html = read("game.html")
+for sheet in ("style.css", "touch.css"):
+    html = html.replace(f'<link rel="stylesheet" href="{sheet}">',
+                        '<style>\n' + read(sheet) + '</style>')
 images = {}
 for path in sorted(assets.iterdir()):
     if path.suffix in ('.jpg', '.png', '.webp') and not path.name.startswith(('fir', 'meadow.')):
@@ -23,7 +25,7 @@ for path in sorted(assets.iterdir()):
         else:
             images[path.name] = url
 
-for name in ("assets/three.min.js", "scene.js", "impacts.js", "world.js", "collision.js", "destruction.js", "lighting.js", "game.js", "lobby.js"):
+for name in ("assets/three.min.js", "scene.js", "impacts.js", "world.js", "collision.js", "destruction.js", "lighting.js", "game.js", "touch.js", "lobby.js"):
     code = read(name)
     if name == "assets/three.min.js":
         code = '/*\n' + read("assets/three.LICENSE.txt") + '\n*/\n' + code

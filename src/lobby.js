@@ -58,9 +58,12 @@
     $('pin').style.left = 50 * (1 + point.x / extent) + '%';
     $('pin').style.top = 50 * (1 + point.z / extent) + '%';
     $('coords').value = 'X ' + point.x + '　Z ' + point.z + ' m';
+    $('pinHint').classList.toggle('adjusted', point.x !== x || point.z !== z);
     $('pinHint').textContent =
       point.x === x && point.z === z
-        ? '点击地图选择出生点，方向键可微调。'
+        ? document.documentElement.classList.contains('touch')
+          ? '轻点地图选择出生点。'
+          : '点击地图选择出生点，方向键可微调。'
         : '此处无法停放，已移至附近空地。';
   }
   map.onclick = (e) => {

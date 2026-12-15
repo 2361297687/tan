@@ -129,7 +129,9 @@ function applyHit(u, id, collisionLoss = 0, notify = true, localPoint = null, th
 }
 function updateRepair(dt) {
   const eligible =
-    keys.has('KeyR') &&
+    (keys.has('KeyR') || pad.repair) &&
+    !pad.drive &&
+    !pad.turn &&
     !trigger &&
     abs(player.speed) < 0.2 &&
     !['KeyW', 'KeyS', 'KeyA', 'KeyD'].some((k) => keys.has(k)) &&
@@ -191,6 +193,8 @@ function updateLens() {
   // Projected size, including portrait FOV and the actual optical zoom.
   lensScale.value = camera.projectionMatrix.elements[5] * Math.tan((baseFov * pi) / 360);
   $('hud').classList.toggle('scoped', scoped);
+  $('scope').setAttribute('aria-pressed', String(scoped));
+  $('scope').querySelector('span').textContent = scoped ? '退出' : '开镜';
   $('zoomKey').textContent = scoped ? '右键退出' : '右键开镜';
   dirty = true;
 }
@@ -198,8 +202,10 @@ function resize() {
   camera.aspect = innerWidth / innerHeight;
   updateLens();
   dirty = true;
+  // Limit offscreen buffers on high-DPI phones. DOM controls stay at native resolution.
+  const budget = touchDevice ? min(1.6, Math.sqrt(960000 / (innerWidth * innerHeight))) : Infinity;
   renderer.setPixelRatio(
-    min(devicePixelRatio, renderer.capabilities.maxTextureSize / max(innerWidth, innerHeight)),
+    min(devicePixelRatio, budget, renderer.capabilities.maxTextureSize / max(innerWidth, innerHeight)),
   );
   renderer.setSize(innerWidth, innerHeight);
 }
@@ -252,6 +258,7 @@ function freeSpawn(u, x, z, angle) {
   throw new Error('附近没有可用的出生点');
 }
 function clearBattle() {
+  pad.cancel();
   for (let e of [...rounds, ...particles]) removeEffect(e);
   rounds.length = particles.length = 0;
   clearPrints();
@@ -387,6 +394,7 @@ function stop(state) {
   mode = state;
   repairTime = 0;
   keys.clear();
+  pad.cancel();
   $('atlas').hidden = true;
   trigger = false;
   audio?.suspend();
@@ -411,23 +419,24 @@ function capture() {
       ?.catch(() => {});
   } catch {}
 }
-function resume() {
+function resume(event) {
   mode = 'play';
   dirty = true;
   $('menu').hidden = true;
   enableAudio();
-  capture();
+  if (!document.documentElement.classList.contains('touch') || event?.pointerType === 'mouse') capture();
   last = performance.now();
 }
 $('sound').onclick = toggleAudio;
 $('pause').onclick = () => stop('paused');
 $('resume').onclick = resume;
-$('restart').onclick = () => {
+$('restart').onclick = (event) => {
   reset();
-  resume();
+  resume(event);
 };
 addEventListener('keydown', (e) => {
   if (e.code === 'Tab' && mode === 'play') {
+    pad.cancel();
     trigger = false;
     e.preventDefault();
     if (!e.repeat) {
@@ -472,6 +481,7 @@ function toggleScope() {
 }
 $('world').addEventListener('contextmenu', (e) => e.preventDefault());
 $('world').addEventListener('mousedown', (e) => {
+  if (e.sourceCapabilities?.firesTouchEvents) return;
   if (!$('atlas').hidden || mode !== 'play' || (e.button !== 0 && e.button !== 2)) return;
   e.preventDefault();
   enableAudio();
@@ -480,13 +490,16 @@ $('world').addEventListener('mousedown', (e) => {
     toggleScope();
     return;
   }
+  startFiring();
+});
+function startFiring() {
   active = true;
   repairTime = 0;
   trigger = true;
   if (!player.wait) shoot(player);
-});
+}
 addEventListener('mouseup', (e) => {
-  if (e.button === 0) trigger = false;
+  if (!e.sourceCapabilities?.firesTouchEvents && e.button === 0) trigger = false;
 });
 // Limit how far the view can lead the barrel, even if the hull turns underneath it.
 function limitView() {
@@ -498,17 +511,25 @@ function limitView() {
   }
 }
 document.addEventListener('mousemove', (e) => {
-  if (!$('atlas').hidden || mode !== 'play' || (!document.pointerLockElement && e.target !== $('world')))
+  if (
+    e.sourceCapabilities?.firesTouchEvents ||
+    !$('atlas').hidden ||
+    mode !== 'play' ||
+    (!document.pointerLockElement && e.target !== $('world'))
+  )
     return;
+  lookAround(e.movementX, e.movementY);
+});
+function lookAround(dx, dy) {
   dirty = true;
   const scale = (normalSensitivity * aimFactor[player.wear.gun]) / (scoped ? magnification : 1);
-  const dy = clamp(e.movementY, -90, 90) * 0.0017 * scale;
-  yaw += clamp(e.movementX, -130, 130) * 0.0026 * scale;
+  dy = clamp(dy, -90, 90) * 0.0017 * scale;
+  yaw += clamp(dx, -130, 130) * 0.0026 * scale;
   if (scoped) scopePitch = clamp(scopePitch + dy, -0.25, 0.18);
   pitch = clamp(pitch + dy, -0.025, 0.39);
   limitView();
   aimTime = clock;
-});
+}
 // Build up drive torque gradually. Reversing has a braking phase before
 // the opposite direction can engage, including for computer-controlled vehicles.
 function accelerate(u, target, dt) {
@@ -554,14 +575,16 @@ function steer(dt) {
   const key = (k) => Number(keys.has('Key' + k)),
     p = player;
   const movement = mobility(p);
+  const turnInput = clamp(key('D') - key('A') + pad.turn, -1, 1);
+  const driveInput = clamp(key('W') - key('S') + pad.drive, -1, 1);
   const turn = turnVehicle(
     p,
-    (key('D') - key('A')) * dt * 1.13 * movement * Math.sqrt(wadingFactor(waterDepth(p.x, p.z))),
+    turnInput * dt * 1.13 * movement * Math.sqrt(wadingFactor(waterDepth(p.x, p.z))),
   );
   if (!scoped && clock - aimTime > 0.25) yaw += turn;
-  if (!scoped && clock - aimTime > 1.1 && key('W') && !turn && abs(wrap(p.angle - yaw)) < 0.55)
+  if (!scoped && clock - aimTime > 1.1 && driveInput > 0 && !turn && abs(wrap(p.angle - yaw)) < 0.55)
     yaw += wrap(p.angle - yaw) * (1 - Math.exp(-1.45 * dt));
-  accelerate(p, (key('W') * 13 - key('S') * 8) * movement, dt);
+  accelerate(p, driveInput * (driveInput > 0 ? 13 : 8) * movement, dt);
   $('alert').textContent = max(abs(p.x), abs(p.z)) > 970 ? '接近战区边界' : '';
   const oldX = p.x,
     oldZ = p.z,
@@ -1172,7 +1195,13 @@ function armorHud() {
     row.querySelector('b').textContent = stage === 3 ? '×' : 3 - stage;
     row.style.setProperty('--armor', ((3 - stage) * 100) / 3 + '%');
   }
-  $('repair').hidden = !damaged;
+  $('fix').hidden = $('repair').hidden = !damaged;
+  $('fix').textContent = repairTime
+    ? '抢修 ' + (repairDuration - repairTime).toFixed(1) + 's'
+    : '按住抢修';
+  $('fix').style.setProperty('--progress', (100 * repairTime) / repairDuration + '%');
+  $('fire').style.setProperty('--loaded', (1 - player.wait / cooldown) * 360 + 'deg');
+  $('fire').setAttribute('aria-disabled', String(disabled));
   $('repair').textContent = repairTime
     ? '抢修中　' + (repairDuration - repairTime).toFixed(1) + ' s'
     : '停车长按 R 抢修';

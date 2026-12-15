@@ -13,7 +13,7 @@ function createFilmPass() {
   );
   const beauty = new T.WebGLRenderTarget(1, 1, {
     type,
-    samples: sampleCounts.includes(4) ? 4 : 0,
+    samples: !touchDevice && sampleCounts.includes(4) ? 4 : 0,
     depthTexture: new T.DepthTexture(1, 1, T.UnsignedIntType),
   });
   const mirror = new T.WebGLRenderTarget(1, 1, { type });

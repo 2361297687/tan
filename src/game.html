@@ -2,10 +2,11 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>钢铁前线 · 3D 坦克世界大战</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="touch.css">
 </head>
 <body>
 <main id="lobby">
@@ -75,7 +76,16 @@
  </div>
  <dialog id="guide" aria-labelledby="guideTitle">
   <div class="heading"><h3 id="guideTitle">操作指南</h3><button id="closeGuide" aria-label="关闭">×</button></div>
-  <dl>
+  <dl class="touch-only">
+   <dt>驾驶 / 转向</dt><dd>拖动左下摇杆</dd>
+   <dt>调整视角</dt><dd>在空白处滑动</dd>
+   <dt>切换 4 倍镜</dt><dd>点按「开镜」</dd>
+   <dt>开火</dt><dd>点按或按住「开火」</dd>
+   <dt>抢修</dt><dd>停车后按住抢修 4 秒</dd>
+   <dt>战区全图</dt><dd>点左上雷达，再点关闭</dd>
+   <dt>声音 / 暂停</dt><dd>右上角按钮</dd>
+  </dl>
+  <dl class="desktop-only">
    <dt>驾驶 / 转向</dt><dd>W　S　/　A　D</dd>
    <dt>调整视角</dt><dd>移动鼠标</dd>
    <dt>开火 / 切换 4 倍镜</dt><dd>左键 / 右键</dd>
@@ -142,13 +152,33 @@
  </div>
  <nav><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 驾驶</span><span><i class="mouse"></i>移动瞄准</span><span><i class="mouse click"></i>左键开火</span><span><i class="mouse click right"></i><b id="zoomKey">右键开镜</b></span><span><kbd>Esc</kbd> 暂停</span></nav>
  <div id="mapHint">200 m　 ·　Tab 全图</div>
- <canvas id="radar" width="440" height="440"></canvas>
+ <canvas id="radar" width="440" height="440" aria-label="打开战区全图"></canvas>
+ <div class="touch-only" id="touchControls">
+  <button id="stick" aria-label="驾驶摇杆">
+   <svg viewBox="0 0 100 100" aria-hidden="true">
+    <circle cx="50" cy="50" r="35" fill="none" stroke="currentColor" stroke-dasharray="1 4"/>
+    <path d="M50 4l7 7H43zM50 96l-7-7h14zM4 50l7-7v14zM96 50l-7 7V43z"/>
+   </svg>
+   <i id="knob"></i>
+  </button>
+  <button id="scope" aria-label="切换四倍镜" aria-pressed="false">
+   <svg viewBox="0 0 32 32" aria-hidden="true" stroke="currentColor" stroke-width="2.1">
+    <circle cx="16" cy="16" r="11" fill="none"/><path d="M16 0v10m0 12v10M0 16h10m12 0h10"/><circle cx="16" cy="16" r="1.3"/>
+   </svg>
+   <span>开镜</span>
+  </button>
+  <button id="fire" aria-label="开火，可按住连续开火">
+   <svg viewBox="0 0 36 36" aria-hidden="true"><path d="M12 24V12q0-5 6-11 6 6 6 11v12zM12 26h12v4H12zM10 32h16v3H10z" transform="rotate(37 18 18)"/></svg>
+   <span>开火</span>
+  </button>
+  <button id="fix" hidden>按住抢修</button>
+ </div>
 </div>
 <section id="menu" hidden><div><small>IRON FRONT　 /　 松岭山谷</small><h1 id="headline"></h1><p id="result"></p><button id="resume">继续战斗</button><button id="restart">重新开始</button><button id="leave">返回主页</button></div></section>
 <div id="atlas" hidden>
   <div class="mapHead"><strong>松岭山谷</strong><span>战区全图　2 × 2 km</span><b>北 ↑</b></div>
   <canvas id="mapView" width="1000" height="1000"></canvas>
-  <div class="mapKey"><span>▲ 本车</span><span>◆ 敌军</span><span>▰ 桥梁</span><span>松开 Tab 返回</span></div>
+  <div class="mapKey"><span>▲ 本车</span><span>◆ 敌军</span><span>▰ 桥梁</span><span class="desktop-only">松开 Tab 返回</span><span class="touch-only">轻点返回</span></div>
 </div>
 <script src="assets/three.min.js"></script>
 <script src="scene.js"></script>
@@ -158,6 +188,7 @@
 <script src="destruction.js"></script>
 <script src="lighting.js"></script>
 <script src="game.js"></script>
+<script src="touch.js"></script>
 <script src="lobby.js"></script>
 </body>
 </html>
