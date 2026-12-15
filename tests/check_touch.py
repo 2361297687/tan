@@ -19,7 +19,7 @@ def check_phone(page):
         rect = page.locator(selector).bounding_box()
         return rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2
 
-    assert ev("touchDevice && renderer.getPixelRatio() <= 1.6")
+    assert ev("touchDevice && typeof THREE === 'undefined'")
     page.tap("#guideButton")
     assert page.is_visible("#guide .touch-only") and not page.is_visible("#guide .desktop-only")
     page.tap("#closeGuide")
@@ -27,9 +27,11 @@ def check_phone(page):
     page.tap("#customTab")
     page.tap("#minus")
     page.tap(".models button:nth-child(2)")
+    assert ev("typeof renderer === 'undefined' && typeof player === 'undefined'")
     page.tap("#enter")
     page.wait_for_function("mode === 'play' && !dirty", timeout=90000)
-    assert ev("player.variant === 1 && foes.length === 7")
+    assert ev("renderer.getPixelRatio() <= 1.6 && player.variant === 1 && foes.length === 7")
+    assert ev("!summit && !chapterFleet && reserve.length === 7 && !fleet[0]")
     assert not page.is_visible("nav")
     page.tap("#world", position={"x": 460, "y": 191})
     assert ev("!active && !trigger && !rounds.length && !document.pointerLockElement")
@@ -57,7 +59,9 @@ def check_phone(page):
     assert ev("-.9 < pad.drive && pad.drive < 0 && pad.turn < 0")
     touch("End")
     assert ev("!pad.turn && !pad.drive")
-    page.tap("#pause")
+    # A tap waits for several consecutive frames while software WebGL is drawing.
+    page.tap("#pause", timeout=90000)
+    assert ev("mode === 'paused'")
     page.tap("#restart")
     assert ev("!active && !document.pointerLockElement")
     ev("applyHit(player, 'left'); armorHud()")
@@ -79,7 +83,9 @@ def check_phone(page):
       return b.top >= 0 && b.bottom <= innerHeight && b.left >= 0 && b.right <= innerWidth &&
         el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
     })""")
-    page.tap("#pause")
+    # A tap waits for several consecutive frames while software WebGL is drawing.
+    page.tap("#pause", timeout=90000)
+    assert ev("mode === 'paused'")
     page.tap("#leave")
     assert page.is_visible("#home")
 

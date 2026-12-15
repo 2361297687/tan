@@ -1,7 +1,6 @@
 'use strict';
 // All positions, roads, water crossings and both maps share the same metre grid.
-const extent = 1000,
-  tileSize = 100,
+const tileSize = 100,
   waterY = -0.55,
   channelDepth = 1.35,
   bridgeXs = [-720, -360, 0, 360, 720];
@@ -77,7 +76,8 @@ function sequence(x, z) {
     return a + ((b - a) * n) / 4294967296;
   };
 }
-let villages = [
+let villages;
+const valleyVillages = [
   ['桥头村', 0, 52],
   ['松溪镇', -360, 155],
   ['河湾村', 360, -156],
@@ -96,7 +96,7 @@ let villages = [
   ['北岸村', 0, -104],
 ];
 // Collision metadata is always available, even to vehicles in unloaded tiles.
-let obstacles = [],
+const obstacles = [],
   objectsByTile = new Map();
 const tileIndex = (n) => Math.round(n / tileSize);
 const tileKey = (x, z) => x + ',' + z;
@@ -107,32 +107,34 @@ function addObject(x, z, r, height, angle, kind) {
   if (!objectsByTile.has(key)) objectsByTile.set(key, []);
   objectsByTile.get(key).push(o);
 }
-for (const [, x, z] of villages) {
-  const roll = sequence(x, z);
-  for (let k = -3; k <= 3; k++) {
-    for (const side of [-1, 1]) {
-      const pz = z + k * 20 + roll(-3, 3),
-        px = x + roadBend(pz) + side * roll(18, 36);
-      if (abs(pz - river(px)) < 34 || abs(roadDistance(px, pz)) < 13 || roll() < 0.18) continue;
-      if (hypot(px - 23, pz - 40) < 15 || hypot(px + 18, pz - 48) < 11) continue;
-      addObject(px, pz, 6.15, 7, (side * pi) / 2 + roll(-0.18, 0.18), roll() < 0.42 ? 'slate' : 'red');
+function valleyScenery() {
+  for (const [, x, z] of villages) {
+    const roll = sequence(x, z);
+    for (let k = -3; k <= 3; k++) {
+      for (const side of [-1, 1]) {
+        const pz = z + k * 20 + roll(-3, 3),
+          px = x + roadBend(pz) + side * roll(18, 36);
+        if (abs(pz - river(px)) < 34 || abs(roadDistance(px, pz)) < 13 || roll() < 0.18) continue;
+        if (hypot(px - 23, pz - 40) < 15 || hypot(px + 18, pz - 48) < 11) continue;
+        addObject(px, pz, 6.15, 7, (side * pi) / 2 + roll(-0.18, 0.18), roll() < 0.42 ? 'slate' : 'red');
+      }
     }
   }
-}
-const scatter = sequence(13, 21);
-for (let i = 0; i < 870; i++) {
-  const x = scatter(-1000, 1000),
-    z = scatter(-1000, 1000),
-    size = scatter(1, 4);
-  if (abs(roadDistance(x, z)) < 11 || abs(z - river(x)) < 33 || hypot(x, z - 55) < 75) continue;
-  if (obstacles.some((o) => hypot(x - o.x, z - o.z) < o.r + size + 3)) continue;
-  addObject(x, z, size * 0.86, size * 0.78, scatter(0, pi), 'rock');
+  const scatter = sequence(13, 21);
+  for (let i = 0; i < 870; i++) {
+    const x = scatter(-1000, 1000),
+      z = scatter(-1000, 1000),
+      size = scatter(1, 4);
+    if (abs(roadDistance(x, z)) < 11 || abs(z - river(x)) < 33 || hypot(x, z - 55) < 75) continue;
+    if (obstacles.some((o) => hypot(x - o.x, z - o.z) < o.r + size + 3)) continue;
+    addObject(x, z, size * 0.86, size * 0.78, scatter(0, pi), 'rock');
+  }
 }
 function nearby(x, z) {
   return objectsByTile.get(tileKey(tileIndex(x), tileIndex(z))) || [];
 }
 // The trees are generated once per tile. The same records feed instancing and physics.
-let woodland = new Map();
+const woodland = new Map();
 function treesIn(ix, iz) {
   const key = tileKey(ix, iz);
   if (woodland.has(key)) return woodland.get(key);
@@ -520,7 +522,7 @@ function bridgeModel() {
   bake(g);
   return g;
 }
-const bridgeAsset = bridgeModel();
+let bridgeAsset;
 // Shared roadside details use one baked mesh at each bridge approach.
 function approachModel() {
   const g = new T.Group();
@@ -544,7 +546,7 @@ function approachModel() {
   bake(g);
   return g;
 }
-const approachAsset = approachModel();
+let approachAsset;
 const riverMap = { value: null },
   riverMatrix = { value: new T.Matrix4() };
 const water = new T.MeshPhongMaterial({
@@ -851,11 +853,11 @@ function loadTile(ix, iz, level) {
   if (!campaign && iz === 0)
     for (const x of bridgeXs)
       if (tileIndex(x) === ix) {
-        const bridge = bridgeAsset.clone();
+        const bridge = (bridgeAsset ??= bridgeModel()).clone();
         bridge.position.x = x;
         g.add(bridge, fences.get(x).mesh);
         for (const end of [-1, 1]) {
-          const approach = approachAsset.clone();
+          const approach = (approachAsset ??= approachModel()).clone();
           approach.position.set(x, 1.5, 0);
           approach.rotation.y = end === 1 ? 0 : pi;
           g.add(approach);
@@ -1328,4 +1330,4 @@ function atlasBase() {
   c.strokeRect(-1000, -1000, 2000, 2000);
   return map;
 }
-let reliefMap = atlasBase();
+let reliefMap;

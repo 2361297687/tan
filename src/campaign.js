@@ -207,36 +207,47 @@ function makeSummit() {
   };
 }
 
-let valleyData, peakData, summit;
-function mapData() {
-  return { villages, obstacles, objectsByTile, woodland, blocks, reliefMap };
-}
-function switchMap(useStory) {
-  if (campaign === useStory) return;
-  // Called after all wrecks, damage and transient effects have been cleared.
+let summit;
+function unloadMap() {
   for (const tile of tiles.values()) tile.dispose();
   tiles.clear();
   queue = [];
   lastTile = '';
   lastWoodX = Infinity;
-  valleyData ??= mapData();
-  campaign = useStory;
-  if (campaign && !peakData) {
-    villages = outposts;
-    obstacles = [];
-    objectsByTile = new Map();
-    woodland = new Map();
-    blocks = new Map();
-    chapterScenery();
-    indexLandObjects();
-    reliefMap = atlasBase();
-    summit = makeSummit();
-    peakData = mapData();
+  obstacles.length = 0;
+  objectsByTile.clear();
+  woodland.clear();
+  blocks.clear();
+  shoreStones.clear();
+  for (const { mesh } of fences.values()) mesh.dispose();
+  fences.clear();
+  if (summit) {
+    scene.remove(summit.g);
+    summit.g.traverse((o) => {
+      if (o.isMesh) o.geometry.dispose();
+      o.material?.dispose();
+    });
+    summit = null;
   }
-  ({ villages, obstacles, objectsByTile, woodland, blocks, reliefMap } = campaign
-    ? peakData
-    : valleyData);
-  if (summit) summit.g.visible = campaign;
+  reliefMap = villages = null;
+  campaign = false;
+}
+function switchMap(useStory) {
+  // Restarts reuse the current map. Returning to the lobby leaves no active map.
+  if (reliefMap && campaign === useStory) return;
+  if (villages) unloadMap();
+  campaign = useStory;
+  villages = campaign ? outposts : valleyVillages;
+  if (campaign) {
+    chapterScenery();
+    summit = makeSummit();
+  } else {
+    valleyScenery();
+    indexShore();
+    indexBridges();
+  }
+  indexLandObjects();
+  reliefMap = atlasBase();
   camera.far = campaign ? 1900 : 620;
   sky.scale.setScalar(campaign ? 3.6 : 1);
   scene.fog.density = campaign ? 0.0038 : 0.0059;

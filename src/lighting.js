@@ -140,18 +140,25 @@ function createFilmPass() {
   // Test short sections of the winding river. The full water tiles extend
   // through the banks and their bounds would trigger a mirror almost everywhere.
   const riverSections = [];
-  for (let x = -extent; x < extent; x += 25) {
-    const z = river(x + 12.5);
-    riverSections.push(new T.Box3(new V(x, waterY - 0.1, z - 30), new V(x + 25, waterY + 0.1, z + 30)));
-  }
   const riverView = new T.Frustum(),
     projection = new T.Matrix4();
   function reflectRiver(view) {
+    if (campaign) {
+      riverMap.value = null;
+      return;
+    }
+    if (!riverSections.length) {
+      for (let x = -extent; x < extent; x += 25) {
+        const z = river(x + 12.5);
+        riverSections.push(
+          new T.Box3(new V(x, waterY - 0.1, z - 30), new V(x + 25, waterY + 0.1, z + 30)),
+        );
+      }
+    }
     riverView.setFromProjectionMatrix(
       projection.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse),
     );
     if (
-      campaign ||
       camera.position.y <= waterY ||
       !riverSections.some(
         (box) => box.distanceToPoint(camera.position) < 245 && riverView.intersectsBox(box),

@@ -1,17 +1,11 @@
 'use strict';
-const deployment = { count: 8, variant: 0, x: 0, z: 57 };
-let player = tank(false);
-player.body.visible = false;
-const fleet = [player],
-  firstEnemy = tank(true),
-  reserve = [firstEnemy, ...Array.from({ length: 9 }, () => copyEnemy(firstEnemy))],
+let player;
+const fleet = [],
+  reserve = [],
   foes = [],
   units = [],
   // The water shader needs a constant array length even when the roster changes.
-  wakes = Array.from(
-    { length: Math.max(reserve.length + 1, chapterStarts.length) },
-    () => new T.Vector4(),
-  );
+  wakes = Array.from({ length: Math.max(maxEnemies + 1, chapterStarts.length) }, () => new T.Vector4());
 const keys = new Set(),
   rounds = [],
   particles = [];
@@ -21,14 +15,12 @@ let active = false,
   dirty = true;
 let yaw,
   pitch,
-  mode = 'home',
   clock = 0,
   recoil,
   damage,
   aimTime = 0,
   noticeTime = 0,
-  trigger = false,
-  muted = false;
+  trigger = false;
 // Angles are in radians; speeds are per second, independent of rendering FPS.
 const traverseSpeed = 1.02,
   elevationSpeed = 0.46,
@@ -52,7 +44,14 @@ function attachMarker(e) {
   e.marker.innerHTML = '<i></i><div></div><span></span>';
   $('markers').append(e.marker);
 }
-reserve.forEach(attachMarker);
+function customEnemies(count) {
+  while (reserve.length < count) {
+    const enemy = reserve.length ? copyEnemy(reserve[0]) : tank(true);
+    attachMarker(enemy);
+    reserve.push(enemy);
+  }
+  return reserve.slice(0, count);
+}
 let chapterFleet;
 function makeChapterFleet() {
   const templates = new Map();
@@ -270,17 +269,14 @@ function pose(u) {
   if (u.enemy) u.turret.rotation.y = angle - u.bearing;
   u.gun.position.z = -1.26 + u.kick * 0.53;
 }
-// Use the same footprint for the deployment pin and the actual spawn.
 function freeSpawn(u, x, z, angle) {
-  const ox = clamp(x, -extent + 4, extent - 4),
-    oz = clamp(z, -extent + 4, extent - 4);
-  for (let k = 0; k < 4096; k++) {
-    const r = Math.sqrt(k);
-    x = Math.round(ox + r * cos(k * 2.4));
-    z = Math.round(oz + r * sin(k * 2.4));
-    if (!vehicleContact(u, x, z, angle)) return { x, z };
-  }
-  throw new Error('附近没有可用的出生点');
+  return locateSpawn(x, z, (px, pz) => vehicleContact(u, px, pz, angle));
+}
+function leaveBattle() {
+  cancelAnimationFrame(battleFrame);
+  clearBattle();
+  unloadMap();
+  renderer.renderLists.dispose();
 }
 function clearBattle() {
   pad.cancel();
@@ -310,7 +306,7 @@ function reset(nextMode = 'play', story = campaign) {
   if (campaign) {
     chapterFleet ??= makeChapterFleet();
     foes.push(...chapterFleet);
-  } else foes.push(...reserve.slice(0, deployment.count));
+  } else foes.push(...customEnemies(deployment.count));
   units.push(player, ...foes);
   const starts = campaign
     ? chapterStarts
@@ -382,7 +378,7 @@ function reset(nextMode = 'play', story = campaign) {
   active = false;
   last = performance.now();
 }
-let audio, motor, volume;
+let motor, volume;
 function enableAudio() {
   if (!window.AudioContext || muted) return;
   if (!audio) {
@@ -414,14 +410,6 @@ function boom(strength) {
   gain.gain.exponentialRampToValueAtTime(0.001, t + 0.84);
   source.connect(filter).connect(gain).connect(audio.destination);
   source.start();
-}
-function toggleAudio() {
-  muted = !muted;
-  $('wave').setAttribute('d', muted ? 'M16 9l6 6m0-6-6 6' : 'M16 8q4 4 0 8M19 5q7 7 0 14');
-  $('homeSound').setAttribute('aria-pressed', String(!muted));
-  $('homeSound').title = muted ? '开启音效 (M)' : '关闭音效 (M)';
-  if (!muted && mode === 'play') enableAudio();
-  else audio?.suspend();
 }
 function stop(state) {
   mode = state;
@@ -489,7 +477,6 @@ addEventListener('keydown', (e) => {
   }
   if (e.repeat) return;
   if (['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(e.code)) repairTime = 0;
-  if (e.code === 'KeyM') toggleAudio();
   if (e.code === 'KeyP' || e.code === 'Escape') {
     if (mode === 'play') stop('paused');
     else if (mode === 'paused' && e.code === 'KeyP') resume();
@@ -724,16 +711,9 @@ function trace(from, dir, limit) {
 }
 function enemyAI(u, dt, i) {
   const d = distance(player, u);
-  // Each patrol has its own trigger. No shared target state or remote retaliation.
-  if (u.profile) {
-    if (d > alertRadius) {
-      if (u.alerted) {
-        u.alerted = false;
-        u.speed = u.throttle = u.stuck = u.nextRoute = u.reverseUntil = 0;
-        u.wait = max(1.6, u.wait);
-      }
-      return;
-    }
+  // The radius activates each guard once. Only a new round clears its alert.
+  if (u.profile && !u.alerted) {
+    if (d > alertRadius) return;
     u.alerted = true;
   }
   const wanted = atan2(player.x - u.x, u.z - player.z);
@@ -1393,9 +1373,10 @@ function hud() {
       (e.profile ? (e.alerted ? '! ' : '') + e.profile.name + '  ' : '') + Math.round(d) + ' m';
   }
 }
-let last = performance.now();
+let battleFrame,
+  last = performance.now();
 function loop(now) {
-  requestAnimationFrame(loop);
+  battleFrame = requestAnimationFrame(loop);
   const interval = (now - last) / 1000,
     dt = clamp(interval, 0, 0.1);
   last = now;
@@ -1439,7 +1420,10 @@ function drawBattle(dt) {
     volume.gain.value = 0.024 + abs(player.speed) * 0.004;
   }
   if (campaign) summit.animate(clock);
-  if (active && (!campaign || foes.some((e) => e.hp && distance(player, e) <= alertRadius)))
+  if (
+    active &&
+    (!campaign || foes.some((e) => e.hp && (e.alerted || distance(player, e) <= alertRadius)))
+  )
     routesTo(player);
   foes.forEach((e, i) => {
     if (player.hp && e.hp && active) enemyAI(e, dt, i);
@@ -1453,4 +1437,3 @@ function drawBattle(dt) {
   hud();
   renderFrame();
 }
-requestAnimationFrame(loop);

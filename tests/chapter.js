@@ -72,9 +72,22 @@
     }
     check(unit.alerted && unit.z > 225 && unit.speed > 0, 'pursuit at 120 m');
     speeds.push(unit.speed);
-    player.z = 400;
-    enemyAI(unit, 0.1, i);
-    check(!unit.alerted && !unit.speed, 'lost contact');
+    const previousZ = unit.z;
+    player.z = 600;
+    pose(player);
+    if (i === 0) {
+      // Exercise shared pathfinding when all enemies are outside the trigger radius.
+      active = true;
+      drawBattle(0.1);
+      active = false;
+      check(navGoal === cellAt(player.x, player.z), 'distant pursuit updates the route');
+      check(foes.every((e) => e === unit || !e.alerted), 'other guards remain idle');
+    }
+    for (let k = 0; k < 20; k++) {
+      clock += 0.1;
+      enemyAI(unit, 0.1, i);
+    }
+    check(unit.alerted && unit.speed > 0 && unit.z > previousZ, 'pursuit continues beyond 120 m');
     player.z = unit.z + 15;
     pose(player);
     unit.wait = 0;

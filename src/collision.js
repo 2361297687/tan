@@ -10,7 +10,7 @@ function vehicleBox(u, x = u.x, z = u.z, angle = u.angle) {
 }
 // Insert static objects into every 12 m cell touched by their bounds. This
 // index stays live even where terrain and vegetation meshes aren't loaded.
-let blocks = new Map();
+const blocks = new Map();
 const blockAt = (n) => Math.floor(n / 12),
   blockId = (i, j) => i * 1024 + j;
 function register(o) {
@@ -24,27 +24,29 @@ function register(o) {
     }
 }
 const shoreStones = new Map();
-for (let ix = -10; ix <= 10; ix++)
-  for (let iz = -1; iz <= 1; iz++) {
-    const stones = [],
-      cx = tileSize * ix;
-    const shoreRoll = sequence(ix + 13, iz + 61);
-    for (let i = 0; i < 125; i++) {
-      const px = cx + shoreRoll(-50, 50),
-        pz = river(px) + (i % 2 ? 1 : -1) * shoreRoll(18.5, 24.5);
-      if (tileIndex(pz) !== iz || abs(px - crossing(px)) < 9) continue;
-      const r = shoreRoll(0.13, 0.85);
-      const y = terrainHeight(px, pz);
-      dummy.position.set(px, y, pz);
-      dummy.rotation.set(0, shoreRoll(0, pi), 0.2);
-      dummy.scale.set(1.5 * r, 0.82 * r, r);
-      dummy.updateMatrix();
-      const matrix = dummy.matrix.clone();
-      stones.push([matrix]);
-      register({ kind: 'rock', x: px, z: pz, r: r * 1.26, h: y + r * 0.88, matrix, loose: r < 0.68 });
+function indexShore() {
+  for (let ix = -10; ix <= 10; ix++)
+    for (let iz = -1; iz <= 1; iz++) {
+      const stones = [],
+        cx = tileSize * ix;
+      const shoreRoll = sequence(ix + 13, iz + 61);
+      for (let i = 0; i < 125; i++) {
+        const px = cx + shoreRoll(-50, 50),
+          pz = river(px) + (i % 2 ? 1 : -1) * shoreRoll(18.5, 24.5);
+        if (tileIndex(pz) !== iz || abs(px - crossing(px)) < 9) continue;
+        const r = shoreRoll(0.13, 0.85);
+        const y = terrainHeight(px, pz);
+        dummy.position.set(px, y, pz);
+        dummy.rotation.set(0, shoreRoll(0, pi), 0.2);
+        dummy.scale.set(1.5 * r, 0.82 * r, r);
+        dummy.updateMatrix();
+        const matrix = dummy.matrix.clone();
+        stones.push([matrix]);
+        register({ kind: 'rock', x: px, z: pz, r: r * 1.26, h: y + r * 0.88, matrix, loose: r < 0.68 });
+      }
+      if (stones.length) shoreStones.set(tileKey(ix, iz), stones);
     }
-    if (stones.length) shoreStones.set(tileKey(ix, iz), stones);
-  }
+}
 function indexLandObjects() {
   for (const o of obstacles) {
     if (o.kind === 'rock') {
@@ -67,7 +69,6 @@ function indexLandObjects() {
   for (let i = -10; i <= 10; i++)
     for (let j = -10; j <= 10; j++) for (const t of treesIn(i, j)) register(t);
 }
-indexLandObjects();
 // One instanced mesh per crossing. A panel's pose and broken state survive
 // unloading its terrain tile and are restored on a new game.
 function panelModel() {
@@ -80,8 +81,8 @@ function panelModel() {
   bake(g);
   return g.children[0];
 }
-const panelAsset = panelModel(),
-  fences = new Map(),
+let panelAsset;
+const fences = new Map(),
   falling = new Set();
 function posePanel(o) {
   const angle = o.fall * 1.54 * o.direction;
@@ -146,17 +147,24 @@ function resetFences() {
       }
 }
 
-for (const x of bridgeXs) {
-  makeFence(x);
-  for (const side of [-1, 1]) {
-    register({ ...footprint(x + side * 6.52, 0, 0, 0.45, 28, 'rail'), h: 5.52, bridge: x });
-    for (const end of [-1, 1]) {
-      register({ ...footprint(x + side * 6.52, end * 27.4, 0, 0.55, 1.09, 'rail'), h: 3.03, bridge: x });
+function indexBridges() {
+  panelAsset ??= panelModel();
+  for (const x of bridgeXs) {
+    makeFence(x);
+    for (const side of [-1, 1]) {
+      register({ ...footprint(x + side * 6.52, 0, 0, 0.45, 28, 'rail'), h: 5.52, bridge: x });
+      for (const end of [-1, 1]) {
+        register({
+          ...footprint(x + side * 6.52, end * 27.4, 0, 0.55, 1.09, 'rail'),
+          h: 3.03,
+          bridge: x,
+        });
+      }
     }
+    for (const end of [-1, 1])
+      for (const z of [31, 49, 67])
+        register({ kind: 'pole', x: x + end * 11, z: z * end, r: 0.14, h: 10.2 });
   }
-  for (const end of [-1, 1])
-    for (const z of [31, 49, 67])
-      register({ kind: 'pole', x: x + end * 11, z: z * end, r: 0.14, h: 10.2 });
 }
 const wrecks = new Set();
 function nearbySolids(x, z, r, visit, includeLoose = false) {

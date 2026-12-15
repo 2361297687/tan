@@ -6,6 +6,9 @@ from playwright.sync_api import sync_playwright
 
 def check_lobby(page, folder):
     assert page.is_visible("#home") and not page.is_visible("#hud")
+    cold = "typeof THREE === 'undefined' && typeof renderer === 'undefined' && typeof player === 'undefined'"
+    assert page.evaluate(cold)
+    assert page.evaluate("document.querySelectorAll('img[src]').length === 2")
     page.click("#guideButton")
     assert page.is_visible("#guide")
     page.keyboard.press("Escape")
@@ -18,21 +21,22 @@ def check_lobby(page, folder):
     page.click("#start")
     page.click("#customTab")
     assert page.evaluate("deployment") == dict(count=8, variant=0, x=0, z=57)
-    assert page.evaluate("Array.from(document.images).every(i => i.naturalWidth > 0)")
-    # Use the real canvas conversion for an obstructed point, a corner and a free point.
+    page.wait_for_function("Array.from(document.images).every(i => i.naturalWidth > 0)")
+    assert page.evaluate(cold)
+    # Use the preview conversion for an obstructed point, a corner and a free point.
     page.evaluate("""() => {
         const map = $('spawnMap'), rect = map.getBoundingClientRect();
-        const house = obstacles.find(o => o.kind !== 'rock');
+        const house = { x: -25, z: 69 };
         map.dispatchEvent(new MouseEvent('click', {
             clientX: rect.left + rect.width * (house.x + 1000) / 2000,
             clientY: rect.top + rect.height * (house.z + 1000) / 2000
         }));
     }""")
     assert "已移至" in page.inner_text("#pinHint")
-    assert page.evaluate("!vehicleContact(player, deployment.x, deployment.z, 0)")
+    adjusted = page.evaluate("[deployment.x, deployment.z]")
     page.click("#spawnMap", position={"x": 0, "y": 0})
     assert page.evaluate("deployment.x < -970 && deployment.z < -970")
-    assert page.evaluate("!vehicleContact(player, deployment.x, deployment.z, 0)")
+    corner = page.evaluate("[deployment.x, deployment.z]")
     page.click("#plus")
     page.click("#plus")
     assert page.is_disabled("#plus")
@@ -43,14 +47,18 @@ def check_lobby(page, folder):
     # Story has its own fixed roster, map and vehicle and must leave these choices intact.
     page.click("#storyTab")
     assert not page.is_visible("#count")
+    assert page.evaluate(cold)
     page.click("#launchStory")
     page.wait_for_function("mode === 'play' && !dirty", timeout=90000)
+    assert page.evaluate("!reserve.length && !fences.size && !shoreStones.size && !bridgeAsset && !panelAsset")
     checks = page.evaluate((folder / "chapter.js").read_text(encoding="utf-8"))
     page.click("#leave")
-    assert page.evaluate("!campaign && !summit.g.visible && onDeck(0,0) && !wrecks.size")
+    assert page.evaluate("!campaign && !summit && !tiles.size && !blocks.size && !reliefMap && !wrecks.size")
     page.click("#start")
     page.click("#customTab")
     launch(page, "霜狼-03", 10, selected)
+    for x, z in (adjusted, corner):
+        assert page.evaluate("([x,z]) => !vehicleContact(player, x, z, 0)", [x, z])
     page.keyboard.press("p")
     page.click("#leave")
     page.click("#start")

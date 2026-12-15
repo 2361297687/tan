@@ -1,4 +1,45 @@
 'use strict';
+const $ = (id) => document.getElementById(id);
+const deployment = { count: 8, variant: 0, x: 0, z: 57 };
+const maxEnemies = Number($('count').max),
+  extent = 1000;
+let mode = 'home',
+  muted = false,
+  audio;
+const touchDevice =
+  matchMedia('(pointer: coarse)').matches ||
+  (navigator.maxTouchPoints > 0 && !matchMedia('(hover: hover)').matches);
+document.documentElement.classList.toggle('touch', touchDevice);
+// Also handle hybrids where a mouse is reported as the primary device.
+addEventListener(
+  'pointerdown',
+  (e) => {
+    if (e.pointerType === 'touch') document.documentElement.classList.add('touch');
+  },
+  true,
+);
+function toggleAudio() {
+  muted = !muted;
+  $('wave').setAttribute('d', muted ? 'M16 9l6 6m0-6-6 6' : 'M16 8q4 4 0 8M19 5q7 7 0 14');
+  $('homeSound').setAttribute('aria-pressed', String(!muted));
+  $('homeSound').title = muted ? '开启音效 (M)' : '关闭音效 (M)';
+  if (!muted && mode === 'play') enableAudio();
+  else audio?.suspend();
+}
+// Use the same footprint for the deployment pin and the actual spawn.
+function locateSpawn(x, z, blocked) {
+  const clampCoord = (n) => Math.max(4 - extent, Math.min(n, extent - 4));
+  const ox = clampCoord(x),
+    oz = clampCoord(z);
+  for (let k = 0; k < 4096; k++) {
+    const r = Math.sqrt(k);
+    x = Math.round(ox + r * Math.cos(k * 2.4));
+    z = Math.round(oz + r * Math.sin(k * 2.4));
+    if (!blocked(x, z)) return { x, z };
+  }
+  throw new Error('附近没有可用的出生点');
+}
+
 (() => {
   const cards = [...document.querySelectorAll('.models button')];
   const map = $('spawnMap');
@@ -12,9 +53,14 @@
   }
   $('start').onclick = () => {
     screen('config');
-    $('config').scrollTop = 0;
+    selectMode(!$('story').hidden);
   };
   function selectMode(story) {
+    const panel = $(story ? 'story' : 'custom');
+    for (const image of panel.querySelectorAll('img[data-src]')) {
+      image.src = image.dataset.src;
+      image.removeAttribute('data-src');
+    }
     $('story').hidden = !story;
     $('custom').hidden = story;
     $('storyTab').setAttribute('aria-pressed', String(story));
@@ -26,13 +72,13 @@
   $('back').onclick = () => screen('home');
   $('leave').onclick = () => {
     screen('home');
-    clearBattle();
-    switchMap(false);
+    leaveBattle();
   };
   $('homeSound').onclick = toggleAudio;
   $('guideButton').onclick = () => $('guide').showModal();
   $('closeGuide').onclick = () => $('guide').close();
   addEventListener('keydown', (e) => {
+    if (e.code === 'KeyM' && !e.repeat) toggleAudio();
     if (mode === 'config' && e.key === 'Escape') screen('home');
   });
 
@@ -43,7 +89,7 @@
   cards.forEach((card, i) => (card.onclick = () => chooseModel(i)));
   chooseModel(deployment.variant);
 
-  for (let i = 1; i <= reserve.length; i++) {
+  for (let i = 1; i <= maxEnemies; i++) {
     const tick = document.createElement('span');
     tick.textContent = i;
     document.querySelector('.ticks').append(tick);
@@ -53,17 +99,38 @@
     deployment.count = count.valueAsNumber;
     $('amount').value = deployment.count + ' 辆';
     $('minus').disabled = deployment.count === 1;
-    $('plus').disabled = deployment.count === reserve.length;
-    count.style.setProperty('--fill', (100 * (deployment.count - 1)) / (reserve.length - 1) + '%');
+    $('plus').disabled = deployment.count === maxEnemies;
+    count.style.setProperty('--fill', (100 * (deployment.count - 1)) / (maxEnemies - 1) + '%');
   }
   count.oninput = () => setCount(count.valueAsNumber);
   $('minus').onclick = () => setCount(deployment.count - 1);
   $('plus').onclick = () => setCount(deployment.count + 1);
   setCount(deployment.count);
 
-  drawTerrainMap(map.getContext('2d'));
+  // One bit per metre, exported from the same collision test used on entry.
+  // Only the custom tab needs this preview. It never builds the 3D valley.
+  const mask = $('spawnMask');
+  let pixels;
+  function blocked(x, z) {
+    if (Math.abs(x) > extent || Math.abs(z) > extent) return true;
+    if (!pixels) return false;
+    const col = x + extent,
+      row = z + extent;
+    return pixels.data[4 * (row * pixels.width + (col >> 3))] & (128 >> (col & 7));
+  }
+  mask.onload = () => {
+    // Browsers may disallow reading local images when opening the source HTML directly.
+    if (location.protocol === 'file:' && !mask.src.startsWith('data:')) return;
+    const buffer = document.createElement('canvas');
+    buffer.width = mask.naturalWidth;
+    buffer.height = mask.naturalHeight;
+    const ctx = buffer.getContext('2d');
+    ctx.drawImage(mask, 0, 0);
+    pixels = ctx.getImageData(0, 0, buffer.width, buffer.height);
+    place(deployment.x, deployment.z);
+  };
   function place(x, z) {
-    const point = freeSpawn(player, x, z, 0);
+    const point = locateSpawn(x, z, blocked);
     Object.assign(deployment, point);
     $('pin').style.left = 50 * (1 + point.x / extent) + '%';
     $('pin').style.top = 50 * (1 + point.z / extent) + '%';
@@ -102,6 +169,46 @@
     await frame();
   }
 
+  // Source builds fetch scripts on demand. The offline build stores their
+  // contents in inert script tags. Execute each classic script once, in order.
+  let bootError;
+  async function loadEngine() {
+    // The offline menu can be used while the rest of the document is arriving.
+    if (document.readyState === 'loading')
+      await new Promise((resolve) =>
+        document.addEventListener('DOMContentLoaded', resolve, { once: true }),
+      );
+    const scripts = document.querySelectorAll('script[data-game-src]');
+    for (const source of scripts) {
+      const script = document.createElement('script');
+      // Classic script execution errors are reported on window, not by append().
+      const failed = (event) => {
+        if (document.currentScript === script) bootError = event.error || new Error(event.message);
+      };
+      window.addEventListener('error', failed);
+      try {
+        if (source.textContent) {
+          script.textContent = source.textContent;
+          document.body.append(script);
+        } else {
+          script.src = source.dataset.gameSrc;
+          await new Promise((resolve, reject) => {
+            script.onload = resolve;
+            script.onerror = () => reject(new Error('无法加载 ' + script.src));
+            document.body.append(script);
+          });
+        }
+        if (bootError) throw bootError;
+      } finally {
+        window.removeEventListener('error', failed);
+        script.remove();
+      }
+      source.remove();
+      if (source.dataset.gameSrc === 'scene.js') await progress(9, '加载战场材质');
+    }
+    await resources;
+  }
+
   // Wait for the first rendered frame without blocking the UI on a synchronous GPU readback.
   async function waitForScene() {
     const gl = renderer.getContext();
@@ -117,8 +224,8 @@
   }
 
   $('retry').onclick = () => {
-    clearBattle();
-    switchMap(false);
+    if (bootError) return location.reload();
+    if (typeof pad !== 'undefined') leaveBattle();
     screen('config');
   };
   $('enter').onclick = () => launch(false);
@@ -133,10 +240,14 @@
     const name = card.querySelector('b').textContent + '-' + card.querySelector('small').textContent;
     $('vehicleName').textContent = name;
     $('mission').textContent =
-      name + '　/　敌军 ' + (story ? chapterStarts.length - 1 : deployment.count) + ' 辆';
+      name +
+      '　/　敌军 ' +
+      (story ? $('story').querySelector('em').textContent : deployment.count) +
+      ' 辆';
     try {
       await progress(4, '准备战场资源');
-      await resources;
+      await frame();
+      await loadEngine();
       await progress(15, '部署战车');
       reset('loading', story);
       await progress(28, '生成出生点附近的地形');
@@ -154,9 +265,13 @@
       await new Promise((resolve) => setTimeout(resolve, 320));
       last = performance.now();
       screen('play');
+      battleFrame = requestAnimationFrame(loop);
     } catch (error) {
       console.error(error);
-      $('phase').textContent = '战场加载失败，请返回配置重试。';
+      $('phase').textContent = bootError
+        ? '无法启动 3D 场景，请检查浏览器的 WebGL 支持与硬件加速。'
+        : '战场加载失败，请返回配置重试。';
+      $('retry').textContent = bootError ? '重新加载' : '返回配置';
       $('retry').hidden = false;
     }
   }

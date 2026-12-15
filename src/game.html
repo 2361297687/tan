@@ -46,7 +46,7 @@
    </div>
    <div id="story">
     <div class="chapter-art">
-     <img alt="" src="assets/redpeak.webp">
+     <img alt="" data-src="assets/redpeak.webp">
      <div class="chapter-text">
       <small>第一关　 /　 赤峰平原</small>
       <h2>初露锋芒</h2>
@@ -56,12 +56,12 @@
     <div class="orders">
      <h3>任务目标</h3>
      <strong>消灭环山地带的全部 <em>12</em> 辆敌车</strong>
-     <p>驾驶先锋-01 从南侧出发。敌车各自警戒，进入其 120 米范围才会遭到追击。可驶上火山缓坡，陡壁无法翻越。</p>
+     <p>驾驶先锋-01 从南侧出发。敌车各自警戒。首次进入敌车 120 米内，它就会持续追击，拉开距离也无法甩脱。可驶上火山缓坡，陡壁无法翻越。</p>
      <h3>敌军情报</h3>
      <div class="roster">
-      <div><img alt="" src="assets/guard3.webp"><b>疾影</b><span>高速　低伤　快弹</span><i>× 4</i></div>
-      <div><img alt="" src="assets/guard4.webp"><b>铁壁</b><span>低速　高伤　慢弹</span><i>× 4</i></div>
-      <div><img alt="" src="assets/guard5.webp"><b>赤卫</b><span>速度、伤害、弹速均衡</span><i>× 4</i></div>
+      <div><img alt="" data-src="assets/guard3.webp"><b>疾影</b><span>高速　低伤　快弹</span><i>× 4</i></div>
+      <div><img alt="" data-src="assets/guard4.webp"><b>铁壁</b><span>低速　高伤　慢弹</span><i>× 4</i></div>
+      <div><img alt="" data-src="assets/guard5.webp"><b>赤卫</b><span>速度、伤害、弹速均衡</span><i>× 4</i></div>
      </div>
      <button class="primary" id="launchStory">开始任务</button>
     </div>
@@ -70,7 +70,8 @@
     <div class="map-col">
      <div class="heading"><h3>选择出生点</h3><button id="defaultPin">恢复默认</button></div>
      <div class="map-box">
-      <canvas width="1000" height="1000" id="spawnMap" tabindex="0" aria-label="松岭山谷出生点，点击地图或使用方向键选择"></canvas>
+      <img width="1000" height="1000" id="spawnMap" data-src="assets/valley.webp" alt="松岭山谷" draggable="false" tabindex="0" aria-label="松岭山谷出生点，点击地图或使用方向键选择">
+      <img hidden id="spawnMask" data-src="assets/spawn.png" alt="">
       <i id="pin"></i><span>↑ 北</span>
      </div>
      <div class="map-foot"><strong>松岭山谷</strong><output id="coords"></output></div>
@@ -85,9 +86,9 @@
      </div>
      <div class="heading"><h3>选择战车</h3></div>
      <div class="models" role="group" aria-label="选择战车">
-      <button><small>01</small><img alt="" src="assets/model0.webp"><b>先锋</b><span>林地迷彩</span></button>
-      <button><small>02</small><img alt="" src="assets/model1.webp"><b>磐石</b><span>荒漠沙黄</span></button>
-      <button><small>03</small><img alt="" src="assets/model2.webp"><b>霜狼</b><span>冰川灰蓝</span></button>
+      <button><small>01</small><img alt="" data-src="assets/model0.webp"><b>先锋</b><span>林地迷彩</span></button>
+      <button><small>02</small><img alt="" data-src="assets/model1.webp"><b>磐石</b><span>荒漠沙黄</span></button>
+      <button><small>03</small><img alt="" data-src="assets/model2.webp"><b>霜狼</b><span>冰川灰蓝</span></button>
      </div>
      <button class="primary" id="enter">进入游戏</button>
     </div>
@@ -209,16 +210,16 @@
   <canvas id="mapView" width="1000" height="1000"></canvas>
   <div class="mapKey"><span>▲ 本车</span><span>◆ 敌军</span><span id="legend">▰ 桥梁</span><span class="desktop-only">松开 Tab 返回</span><span class="touch-only">轻点返回</span></div>
 </div>
-<script src="assets/three.min.js"></script>
-<script src="scene.js"></script>
-<script src="campaign.js"></script>
-<script src="impacts.js"></script>
-<script src="world.js"></script>
-<script src="collision.js"></script>
-<script src="destruction.js"></script>
-<script src="lighting.js"></script>
-<script src="game.js"></script>
-<script src="touch.js"></script>
 <script src="lobby.js"></script>
+<script type="text/plain" data-game-src="assets/three.min.js"></script>
+<script type="text/plain" data-game-src="scene.js"></script>
+<script type="text/plain" data-game-src="campaign.js"></script>
+<script type="text/plain" data-game-src="impacts.js"></script>
+<script type="text/plain" data-game-src="world.js"></script>
+<script type="text/plain" data-game-src="collision.js"></script>
+<script type="text/plain" data-game-src="destruction.js"></script>
+<script type="text/plain" data-game-src="lighting.js"></script>
+<script type="text/plain" data-game-src="game.js"></script>
+<script type="text/plain" data-game-src="touch.js"></script>
 </body>
 </html>

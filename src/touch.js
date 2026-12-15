@@ -97,14 +97,6 @@ const pad = (() => {
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'])
       control.addEventListener(type, (e) => release(control, e.pointerId));
   }
-  // Also handle hybrids where a mouse is reported as the primary device.
-  addEventListener(
-    'pointerdown',
-    (e) => {
-      if (e.pointerType === 'touch') root.classList.add('touch');
-    },
-    true,
-  );
   $('touchControls').addEventListener('contextmenu', (e) => e.preventDefault());
   $('radar').onclick = () => {
     if (mode !== 'play' || !root.classList.contains('touch')) return;

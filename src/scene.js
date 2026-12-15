@@ -1,34 +1,19 @@
 'use strict';
-const $ = (id) => document.getElementById(id),
-  T = THREE,
+const T = THREE,
   V = T.Vector3,
   pi = Math.PI,
   { sin, cos, abs, hypot, max, min, atan2 } = Math,
   clamp = (x, a, b) => max(a, min(b, x));
-const touchDevice =
-  matchMedia('(pointer: coarse)').matches ||
-  (navigator.maxTouchPoints > 0 && !matchMedia('(hover: hover)').matches);
-document.documentElement.classList.toggle('touch', touchDevice);
 let seed = 706;
 function rand(a = 0, b = 1) {
   seed = (seed * 16807) % 2147483647;
   return a + ((b - a) * seed) / 2147483647;
 }
-function createRenderer() {
-  try {
-    return new T.WebGLRenderer({
-      canvas: $('world'),
-      antialias: !touchDevice,
-      powerPreference: 'high-performance',
-    });
-  } catch (error) {
-    $('lobby').hidden = true;
-    $('loading').hidden = false;
-    $('loading').textContent = '无法启动 3D 渲染，请在支持 WebGL 的浏览器中开启硬件加速。';
-    throw error;
-  }
-}
-const renderer = createRenderer();
+const renderer = new T.WebGLRenderer({
+  canvas: $('world'),
+  antialias: !touchDevice,
+  powerPreference: 'high-performance',
+});
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = T.PCFSoftShadowMap;
 const scene = new T.Scene(),

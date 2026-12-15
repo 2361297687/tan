@@ -2,6 +2,7 @@
 from base64 import b64encode
 from pathlib import Path
 import json
+import re
 
 ROOT = Path(__file__).resolve().parent
 src = ROOT / "src"
@@ -25,12 +26,19 @@ for path in sorted(assets.iterdir()):
         else:
             images[path.name] = url
 
-for name in ("assets/three.min.js", "scene.js", "campaign.js", "impacts.js", "world.js", "collision.js", "destruction.js", "lighting.js", "game.js", "touch.js", "lobby.js"):
+# Follow the source page's script order and preserve deferred tags in the offline build.
+def inline_script(match):
+    name = match["name"]
     code = read(name)
     if name == "assets/three.min.js":
         code = '/*\n' + read("assets/three.LICENSE.txt") + '\n*/\n' + code
     if name == "scene.js":
         code = "window.embeddedImages=" + json.dumps(images) + ";\n" + code
-    html = html.replace(f'<script src="{name}"></script>', '<script>\n' + code + '\n</script>')
+    tag = match["tag"] if match["lazy"] else "<script>"
+    return tag + "\n" + code + "\n</script>"
 
+html = re.sub(
+    r'(?P<tag><script (?P<lazy>type="text/plain" data-game-)?src="(?P<name>[^"]+)">)</script>',
+    inline_script, html,
+)
 (ROOT / "index.html").write_text(html, encoding="utf-8")
