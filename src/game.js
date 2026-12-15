@@ -1,6 +1,7 @@
 'use strict';
 const player = tank(false),
-  foes = Array.from({ length: 8 }, () => tank(true)),
+  firstEnemy = tank(true),
+  foes = [firstEnemy, ...Array.from({ length: 7 }, () => copyEnemy(firstEnemy))],
   units = [player, ...foes],
   wakes = units.map(() => new T.Vector4(0, 0, 0, 0));
 const keys = new Set(),
@@ -180,6 +181,8 @@ function updateLens() {
   const baseFov = camera.aspect < 1.3 ? 64 : 54;
   camera.fov = scoped ? (360 / pi) * Math.atan(Math.tan((baseFov * pi) / 360) / magnification) : baseFov;
   camera.updateProjectionMatrix();
+  // Projected size, including portrait FOV and the actual optical zoom.
+  lensScale.value = camera.projectionMatrix.elements[5] * Math.tan((baseFov * pi) / 360);
   $('hud').classList.toggle('scoped', scoped);
   $('zoomKey').textContent = scoped ? '右键退出' : '右键开镜';
   dirty = true;
@@ -539,7 +542,6 @@ function steer(dt) {
     oldHeight = p.body.position.y;
   drive(p, dt);
   pose(p);
-  streamWorld(p, dt);
   const moved = hypot(p.x - oldX, p.z - oldZ);
   travelPhase += moved * 1.18;
   const bumps = sin(travelPhase) * 0.008 + sin(travelPhase * 2.34) * 0.003;
@@ -559,6 +561,7 @@ function steer(dt) {
   }
   camera.updateMatrixWorld();
   sky.position.copy(camera.position);
+  streamWorld(p, dt);
 
   const crossY = (scoped ? 0 : 0.18) + ride * (scoped ? 2.8 : 2.1);
   $('sight').style.top = (1 - crossY) * 50 + '%';
@@ -1278,7 +1281,12 @@ function loop(now) {
     }
     return;
   }
-  if (mode !== 'play' || (!active && !dirty && !queue.length)) return;
+  if (mode !== 'play') return;
+  if (!active && !dirty) {
+    // Filling off-screen tiles must not redraw a stationary scene.
+    if (queue.length) streamWorld(player, 0);
+    return;
+  }
   dirty = false;
   if (active) clock += dt;
   recoil *= Math.exp(-10 * dt);
@@ -1300,7 +1308,10 @@ function loop(now) {
   if (active) routesTo(player);
   foes.forEach((e, i) => {
     if (player.hp && e.hp && active) enemyAI(e, dt, i);
-    e.body.visible = !!(e.hp || e.wreck) && distance(e, player) < 285;
+    const gap = distance(e, player);
+    e.body.visible = !!(e.hp || e.wreck) && gap < 285;
+    const detail = gap / lensScale.value < (e.trim[0].visible ? 66 : 57);
+    for (const trim of e.trim) trim.visible = detail;
   });
   advanceFences(dt);
   effects(dt);

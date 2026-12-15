@@ -27,6 +27,8 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = T.PCFSoftShadowMap;
 const scene = new T.Scene(),
   camera = new T.PerspectiveCamera(54, 1, 0.18, 620);
+// Layer 1 holds sub-pixel decoration omitted from the reflection pass.
+camera.layers.enable(1);
 scene.fog = new T.FogExp2(0xb1bfca, 0.0059);
 const resources = new Promise((resolve) => {
   T.DefaultLoadingManager.onLoad = resolve;
@@ -37,7 +39,8 @@ function texture(name, repeat = 1) {
   map.colorSpace = T.SRGBColorSpace;
   map.wrapS = map.wrapT = T.RepeatWrapping;
   map.repeat.set(repeat, repeat);
-  map.anisotropy = min(16, renderer.capabilities.getMaxAnisotropy());
+  map.anisotropy = name === 'armor.jpg' ? min(4, renderer.capabilities.getMaxAnisotropy()) : 1;
+  map.minFilter = T.LinearMipmapLinearFilter;
   return map;
 }
 const skyMap = texture('alpine.jpg'),
@@ -86,7 +89,10 @@ scene.add(sky);
 const sun = new T.DirectionalLight(0xffe0a7, 4.65);
 sun.castShadow = true;
 Object.assign(sun.shadow.camera, { left: -37, right: 37, top: 37, bottom: -37, near: 1, far: 230 });
-const shadowSize = min(4096, renderer.capabilities.maxTextureSize);
+const shadowSize = min(
+  innerWidth * devicePixelRatio > 1600 ? 3072 : 2048,
+  renderer.capabilities.maxTextureSize,
+);
 sun.shadow.mapSize.set(shadowSize, shadowSize);
 const lightOffset = new V(-46, 31, -87);
 sun.shadow.bias = -0.000055;
@@ -106,6 +112,51 @@ function centerShadows(position) {
 scene.add(sun, sun.target, new T.HemisphereLight(0xc7deff, 0xb2977f, 1.52));
 // The broad colour variation and close grain use different repeat periods.
 // The relief map is linear data; the other maps are sRGB albedos.
+// gl_FragCoord.w = 1 / eye-space depth for the perspective lenses.
+// Keep the native texture footprint at close range. Interpolate between mip
+// levels in the sampler instead of swapping maps or resizing the framebuffer.
+const lensScale = { value: 1 };
+// Crop only the hidden edges behind the round sight. Projection in the
+// visible square stays pixel-for-pixel identical to the gameplay camera.
+const sightCamera = new T.PerspectiveCamera();
+function renderLens() {
+  if (!scoped) return camera;
+  sightCamera.copy(camera, false);
+  const p = sightCamera.projectionMatrix;
+  p.elements[0] *= max(1, camera.aspect);
+  p.elements[5] *= max(1, 1 / camera.aspect);
+  sightCamera.projectionMatrixInverse.copy(p).invert();
+  return sightCamera;
+}
+function distanceTextures(shader, terrain = false) {
+  shader.uniforms.lensScale = lensScale;
+  shader.fragmentShader =
+    `
+    uniform float lensScale;
+    float viewDepth(){return 1./max(.0001,gl_FragCoord.w*lensScale);}
+    vec4 surfaceSample(sampler2D imageMap,vec2 uv){
+      float d=viewDepth();
+      float bias=mix(-.68,.88,smoothstep(26.,108.,d))+1.24*smoothstep(108.,245.,d);
+      ${
+        terrain
+          ? `
+        // Split the long pixel footprint along the ground. Keep close
+        // gravel sharp without forcing high anisotropy on every surface.
+        vec2 dx=dFdx(uv),dy=dFdy(uv);
+        float xx=dot(dx,dx),yy=dot(dy,dy);
+        vec2 axis=xx>yy?dx:dy;
+        float split=smoothstep(1.,9.,max(xx,yy)/max(1.e-12,min(xx,yy)))
+                    *(1.-smoothstep(40.,90.,d));
+        vec2 delta=axis*.245*split;
+        bias-=1.28*split;
+        return .5*(texture2D(imageMap,uv+delta,bias)+texture2D(imageMap,uv-delta,bias));
+      `
+          : `return texture2D(imageMap,uv,bias);`
+      }
+
+    }
+  ` + shader.fragmentShader.replaceAll('texture2D(', 'surfaceSample(');
+}
 const earth = new T.MeshPhongMaterial({
   map: grass,
   vertexColors: true,
@@ -137,12 +188,17 @@ earth.onBeforeCompile = (shader) => {
      float grooves=smoothstep(-.1,.55,sin(along*26.+across*3.));
      float road=smoothstep(.10,.78,vColor.r+1.8*(dirtColor.g-turf.g)-.22);
      vec3 meadow=turf*mix(vec3(.31,.54,.48),vec3(.86,.88,.56),smoothstep(.085,.29,broad.g));
-     vec3 aggregate=texture2D(dirt,world*1.47).rgb;
-     vec2 flakes=texture2D(relief,world*1.1).rg-.5;
+     float fineDetail=1.-smoothstep(35.,88.,viewDepth());
+     vec3 aggregate=vec3(.31);
+     vec2 flakes=vec2(0.);
+     if(fineDetail>0.){
+       aggregate=mix(aggregate,texture2D(dirt,world*1.47).rgb,fineDetail);
+       flakes=(texture2D(relief,world*1.1).rg-.5)*fineDetail;
+     }
      vec3 gravel=mix(dirtColor,pebbles,.74)*(.52+broad.r*.98);
      gravel*=.71+aggregate.r*.94+flakes.x*.62;
      gritNormal.xy+=flakes*.61;
-     meadow*=.83+.81*texture2D(map,world*.59).g;
+     if(fineDetail>0.)meadow*=mix(1.,.83+.81*texture2D(map,world*.59).g,fineDetail);
      gravel*=1.-rut*(.27+.24*grooves);
      gravel=mix(gravel,meadow,.58*smoothstep(.15,.38,turf.g)*(1.-smoothstep(.15,.95,across)));
      float scorched=smoothstep(.005,.12,abs(vCut)+.018*(pebbles.r-.32));
@@ -165,6 +221,7 @@ earth.onBeforeCompile = (shader) => {
      float specularStrength = road*(.16+.64*rut);
    `,
       );
+  distanceTextures(shader, true);
 };
 function group(parent, x = 0, y = 0, z = 0) {
   const g = new T.Group();
@@ -192,6 +249,7 @@ timber.onBeforeCompile = (shader) => {
     float fibre=texture2D(map,grainUV+knots*.012).g;
     diffuseColor.rgb*=.54+fibre*1.54+knots*.56;`,
   );
+  distanceTextures(shader);
 };
 const plaster = new T.MeshStandardMaterial({ map: soil, vertexColors: true, roughness: 0.91 });
 // Use the local wall and roof planes so the shingles follow each house's pitch.
@@ -221,6 +279,7 @@ plaster.onBeforeCompile = (shader) => {
     float tilt=(1.-step(.85,vColor.r))*(.17*sin(tile.x*6.283)+.38*(1.-joint));
     normal=normalize(normal+mat3(viewMatrix)*vec3(tilt+.17*(mottling.r-.27),.22*(mottling.g-.23),0.));`,
     );
+  distanceTextures(shader);
 };
 function part(parent, geo, c, x, y, z, mat = metal) {
   const m = new T.Mesh(geo, mat);
@@ -598,6 +657,11 @@ function vehicleFinish(mesh, id) {
         #include <opaque_fragment>
       `,
         );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <map_fragment>',
+      T.ShaderChunk.map_fragment,
+    );
+    distanceTextures(shader);
   };
 }
 // Decorative details are rendered separately so they do not change the six hit zones.
@@ -800,8 +864,46 @@ function vehicleTrim(body, turret, enemy) {
     bake(g, true);
     for (const m of g.children) {
       vehicleFinish(m, g === top ? 'turret' : 'hull');
+      m.layers.set(1);
+      m.castShadow = false;
     }
   }
+  return [frame, top];
+}
+// Enemy vehicles share immutable buffers, but every hit zone has its own
+// material, dents and belt phase. Never reuse a live vehicle's damage state.
+function copyEnemy(source) {
+  const body = source.body.clone(),
+    copies = new Map();
+  function pair(a, b) {
+    copies.set(a, b);
+    a.children.forEach((child, i) => pair(child, b.children[i]));
+  }
+  pair(source.body, body);
+  const modules = {};
+  for (const [key, node] of Object.entries(source.modules)) {
+    const copy = (modules[key] = copies.get(node));
+    if (node.belt) {
+      copy.belt = copies.get(node.belt);
+      copy.broken = copies.get(node.broken);
+    }
+  }
+  const surfaces = source.surfaces.map((m) => {
+    const mesh = copies.get(m);
+    vehicleFinish(mesh, mesh.userData.module);
+    return mesh;
+  });
+  scene.add(body);
+  return {
+    body,
+    turret: modules.turret,
+    gun: modules.gun,
+    enemy: true,
+    modules,
+    surfaces,
+    label: copies.get(source.label),
+    trim: source.trim.map((g) => copies.get(g)),
+  };
 }
 function tank(enemy) {
   const body = group(scene),
@@ -1014,8 +1116,8 @@ function tank(enemy) {
       node.broken = broken;
     }
   }
-  vehicleTrim(body, turret, enemy);
-  return { body, turret, gun, enemy, modules, surfaces, label };
+  const trim = vehicleTrim(body, turret, enemy);
+  return { body, turret, gun, enemy, modules, surfaces, label, trim };
 }
 
 // Each vehicle owns its material tints. Damage must not recolor other tanks.

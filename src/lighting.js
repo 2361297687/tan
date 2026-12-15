@@ -61,13 +61,16 @@ function createFilmPass() {
       depthMap: { value: beauty.depthTexture },
       haze: { value: blur[1].texture },
       pixel: { value: pixel },
+      lensScale,
+      crop: { value: new T.Vector2(1, 1) },
       light: { value: light },
       lens: { value: new T.Vector2() },
       clip: { value: new T.Vector2(camera.near, camera.far) },
     },
     `
     uniform sampler2D image,depthMap,haze;
-    uniform vec2 pixel,lens,clip;
+    uniform vec2 pixel,lens,clip,crop;
+    uniform float lensScale;
     uniform vec3 light;
     vec3 pointAt(vec2 uv){
       float depth=texture2D(depthMap,uv).r;
@@ -82,22 +85,29 @@ function createFilmPass() {
     }
     float contact(float noise){
       vec3 p=pointAt(st);
-      if(-p.z>105.)return 1.;
+      float depth=-p.z/lensScale;
+      if(depth>95.)return 1.;
       vec3 n=normalize(cross(tangentAt(p,vec2(pixel.x,0.)),tangentAt(p,vec2(0.,pixel.y))));
       float a=noise*6.283185;
       vec2 ray=vec2(cos(a),sin(a));
       vec2 radius=min(vec2(.10),.48/(-p.z*lens));
       float sum=0.;
-      for(int i=0;i<24;i++){
-        float r=(float(i)+.6)/24.;
+      int taps=depth<23.?20:(depth<48.?12:6);
+      for(int i=0;i<20;i++){
+        if(i>=taps)break;
+        float r=(float(i)+.6)/float(taps);
         vec3 d=pointAt(st+ray*(pixel*1.8+radius*r*r))-p;
         float dist=length(d);
         sum+=max(0.,dot(n,d)/max(.0001,dist)-.13)*(1.-smoothstep(.08,.94,dist));
         ray=mat2(-.73737,.67549,-.67549,-.73737)*ray;
       }
-      return 1.-min(.53,sum*.078)*(1.-smoothstep(38.,105.,-p.z));
+      return 1.-min(.53,sum*1.872/float(taps))*(1.-smoothstep(38.,95.,depth));
     }
     void main(){
+      if(any(greaterThan(abs(st-.5)*crop,vec2(.5)))){
+        gl_FragColor=vec4(.02,.043,.067,1.);
+        return;
+      }
       float noise=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.0058388))));
       vec3 c=texture2D(image,st).rgb;
       vec3 edge=.25*(texture2D(image,st+pixel).rgb+texture2D(image,st-pixel).rgb+
@@ -127,12 +137,30 @@ function createFilmPass() {
   const reflected = new T.PerspectiveCamera(),
     forward = new V();
   const clipBank = [new T.Plane(new V(0, 1, 0), -waterY)];
-  function reflectRiver() {
-    if (abs(camera.position.z) > 240 || camera.position.y <= waterY) {
+  // Test short sections of the winding river. The full water tiles extend
+  // through the banks and their bounds would trigger a mirror almost everywhere.
+  const riverSections = [];
+  for (let x = -extent; x < extent; x += 25) {
+    const z = river(x + 12.5);
+    riverSections.push(new T.Box3(new V(x, waterY - 0.1, z - 30), new V(x + 25, waterY + 0.1, z + 30)));
+  }
+  const riverView = new T.Frustum(),
+    projection = new T.Matrix4();
+  function reflectRiver(view) {
+    riverView.setFromProjectionMatrix(
+      projection.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse),
+    );
+    if (
+      camera.position.y <= waterY ||
+      !riverSections.some(
+        (box) => box.distanceToPoint(camera.position) < 245 && riverView.intersectsBox(box),
+      )
+    ) {
       riverMap.value = null;
       return;
     }
-    reflected.copy(camera, false);
+    reflected.copy(view, false);
+    reflected.layers.set(0);
     reflected.position.y = 2 * waterY - camera.position.y;
     camera.getWorldDirection(forward);
     forward.y *= -1;
@@ -142,13 +170,20 @@ function createFilmPass() {
     reflected.updateMatrixWorld();
     riverMatrix.value.multiplyMatrices(reflected.projectionMatrix, reflected.matrixWorldInverse);
     riverMap.value = mirror.texture;
-    const planes = renderer.clippingPlanes;
-    water.visible = false;
-    renderer.clippingPlanes = clipBank;
-    renderer.setRenderTarget(mirror);
-    renderer.render(scene, reflected);
-    renderer.clippingPlanes = planes;
-    water.visible = true;
+    const planes = renderer.clippingPlanes,
+      shadows = sun.castShadow;
+    try {
+      water.visible = false;
+      // Shadow casters are rendered once for the main camera, never twice.
+      sun.castShadow = false;
+      renderer.clippingPlanes = clipBank;
+      renderer.setRenderTarget(mirror);
+      renderer.render(scene, reflected);
+    } finally {
+      renderer.clippingPlanes = planes;
+      sun.castShadow = shadows;
+      water.visible = true;
+    }
   }
   return function renderFrame() {
     renderer.getDrawingBufferSize(size);
@@ -159,9 +194,15 @@ function createFilmPass() {
       pixel.set(1 / size.x, 1 / size.y);
     }
     camera.updateMatrixWorld();
-    reflectRiver();
+    const view = renderLens();
+    const side = min(size.x, size.y);
+    if (scoped)
+      beauty.viewport.set(Math.floor((size.x - side) / 2), Math.floor((size.y - side) / 2), side, side);
+    else beauty.viewport.set(0, 0, size.x, size.y);
+    film.uniforms.crop.value.set(size.x / beauty.viewport.z, size.y / beauty.viewport.w);
+    reflectRiver(view);
     renderer.setRenderTarget(beauty);
-    renderer.render(scene, camera);
+    renderer.render(scene, view);
     quad.material = glow;
     for (let i = 0; i < 2; i++) {
       glow.uniforms.source.value = i ? blur[0].texture : beauty.texture;

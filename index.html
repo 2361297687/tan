@@ -438,7 +438,7 @@ section button {
     transparent 55%,
     #09131c26 78%,
     #060d15aa 92%,
-    #050b11f7 94%
+    #050b11 94%
   );
 }
 .scoped #optics {
@@ -784,6 +784,8 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = T.PCFSoftShadowMap;
 const scene = new T.Scene(),
   camera = new T.PerspectiveCamera(54, 1, 0.18, 620);
+// Layer 1 holds sub-pixel decoration omitted from the reflection pass.
+camera.layers.enable(1);
 scene.fog = new T.FogExp2(0xb1bfca, 0.0059);
 const resources = new Promise((resolve) => {
   T.DefaultLoadingManager.onLoad = resolve;
@@ -794,7 +796,8 @@ function texture(name, repeat = 1) {
   map.colorSpace = T.SRGBColorSpace;
   map.wrapS = map.wrapT = T.RepeatWrapping;
   map.repeat.set(repeat, repeat);
-  map.anisotropy = min(16, renderer.capabilities.getMaxAnisotropy());
+  map.anisotropy = name === 'armor.jpg' ? min(4, renderer.capabilities.getMaxAnisotropy()) : 1;
+  map.minFilter = T.LinearMipmapLinearFilter;
   return map;
 }
 const skyMap = texture('alpine.jpg'),
@@ -843,7 +846,10 @@ scene.add(sky);
 const sun = new T.DirectionalLight(0xffe0a7, 4.65);
 sun.castShadow = true;
 Object.assign(sun.shadow.camera, { left: -37, right: 37, top: 37, bottom: -37, near: 1, far: 230 });
-const shadowSize = min(4096, renderer.capabilities.maxTextureSize);
+const shadowSize = min(
+  innerWidth * devicePixelRatio > 1600 ? 3072 : 2048,
+  renderer.capabilities.maxTextureSize,
+);
 sun.shadow.mapSize.set(shadowSize, shadowSize);
 const lightOffset = new V(-46, 31, -87);
 sun.shadow.bias = -0.000055;
@@ -863,6 +869,51 @@ function centerShadows(position) {
 scene.add(sun, sun.target, new T.HemisphereLight(0xc7deff, 0xb2977f, 1.52));
 // The broad colour variation and close grain use different repeat periods.
 // The relief map is linear data; the other maps are sRGB albedos.
+// gl_FragCoord.w = 1 / eye-space depth for the perspective lenses.
+// Keep the native texture footprint at close range. Interpolate between mip
+// levels in the sampler instead of swapping maps or resizing the framebuffer.
+const lensScale = { value: 1 };
+// Crop only the hidden edges behind the round sight. Projection in the
+// visible square stays pixel-for-pixel identical to the gameplay camera.
+const sightCamera = new T.PerspectiveCamera();
+function renderLens() {
+  if (!scoped) return camera;
+  sightCamera.copy(camera, false);
+  const p = sightCamera.projectionMatrix;
+  p.elements[0] *= max(1, camera.aspect);
+  p.elements[5] *= max(1, 1 / camera.aspect);
+  sightCamera.projectionMatrixInverse.copy(p).invert();
+  return sightCamera;
+}
+function distanceTextures(shader, terrain = false) {
+  shader.uniforms.lensScale = lensScale;
+  shader.fragmentShader =
+    `
+    uniform float lensScale;
+    float viewDepth(){return 1./max(.0001,gl_FragCoord.w*lensScale);}
+    vec4 surfaceSample(sampler2D imageMap,vec2 uv){
+      float d=viewDepth();
+      float bias=mix(-.68,.88,smoothstep(26.,108.,d))+1.24*smoothstep(108.,245.,d);
+      ${
+        terrain
+          ? `
+        // Split the long pixel footprint along the ground. Keep close
+        // gravel sharp without forcing high anisotropy on every surface.
+        vec2 dx=dFdx(uv),dy=dFdy(uv);
+        float xx=dot(dx,dx),yy=dot(dy,dy);
+        vec2 axis=xx>yy?dx:dy;
+        float split=smoothstep(1.,9.,max(xx,yy)/max(1.e-12,min(xx,yy)))
+                    *(1.-smoothstep(40.,90.,d));
+        vec2 delta=axis*.245*split;
+        bias-=1.28*split;
+        return .5*(texture2D(imageMap,uv+delta,bias)+texture2D(imageMap,uv-delta,bias));
+      `
+          : `return texture2D(imageMap,uv,bias);`
+      }
+
+    }
+  ` + shader.fragmentShader.replaceAll('texture2D(', 'surfaceSample(');
+}
 const earth = new T.MeshPhongMaterial({
   map: grass,
   vertexColors: true,
@@ -894,12 +945,17 @@ earth.onBeforeCompile = (shader) => {
      float grooves=smoothstep(-.1,.55,sin(along*26.+across*3.));
      float road=smoothstep(.10,.78,vColor.r+1.8*(dirtColor.g-turf.g)-.22);
      vec3 meadow=turf*mix(vec3(.31,.54,.48),vec3(.86,.88,.56),smoothstep(.085,.29,broad.g));
-     vec3 aggregate=texture2D(dirt,world*1.47).rgb;
-     vec2 flakes=texture2D(relief,world*1.1).rg-.5;
+     float fineDetail=1.-smoothstep(35.,88.,viewDepth());
+     vec3 aggregate=vec3(.31);
+     vec2 flakes=vec2(0.);
+     if(fineDetail>0.){
+       aggregate=mix(aggregate,texture2D(dirt,world*1.47).rgb,fineDetail);
+       flakes=(texture2D(relief,world*1.1).rg-.5)*fineDetail;
+     }
      vec3 gravel=mix(dirtColor,pebbles,.74)*(.52+broad.r*.98);
      gravel*=.71+aggregate.r*.94+flakes.x*.62;
      gritNormal.xy+=flakes*.61;
-     meadow*=.83+.81*texture2D(map,world*.59).g;
+     if(fineDetail>0.)meadow*=mix(1.,.83+.81*texture2D(map,world*.59).g,fineDetail);
      gravel*=1.-rut*(.27+.24*grooves);
      gravel=mix(gravel,meadow,.58*smoothstep(.15,.38,turf.g)*(1.-smoothstep(.15,.95,across)));
      float scorched=smoothstep(.005,.12,abs(vCut)+.018*(pebbles.r-.32));
@@ -922,6 +978,7 @@ earth.onBeforeCompile = (shader) => {
      float specularStrength = road*(.16+.64*rut);
    `,
       );
+  distanceTextures(shader, true);
 };
 function group(parent, x = 0, y = 0, z = 0) {
   const g = new T.Group();
@@ -949,6 +1006,7 @@ timber.onBeforeCompile = (shader) => {
     float fibre=texture2D(map,grainUV+knots*.012).g;
     diffuseColor.rgb*=.54+fibre*1.54+knots*.56;`,
   );
+  distanceTextures(shader);
 };
 const plaster = new T.MeshStandardMaterial({ map: soil, vertexColors: true, roughness: 0.91 });
 // Use the local wall and roof planes so the shingles follow each house's pitch.
@@ -978,6 +1036,7 @@ plaster.onBeforeCompile = (shader) => {
     float tilt=(1.-step(.85,vColor.r))*(.17*sin(tile.x*6.283)+.38*(1.-joint));
     normal=normalize(normal+mat3(viewMatrix)*vec3(tilt+.17*(mottling.r-.27),.22*(mottling.g-.23),0.));`,
     );
+  distanceTextures(shader);
 };
 function part(parent, geo, c, x, y, z, mat = metal) {
   const m = new T.Mesh(geo, mat);
@@ -1355,6 +1414,11 @@ function vehicleFinish(mesh, id) {
         #include <opaque_fragment>
       `,
         );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <map_fragment>',
+      T.ShaderChunk.map_fragment,
+    );
+    distanceTextures(shader);
   };
 }
 // Decorative details are rendered separately so they do not change the six hit zones.
@@ -1557,8 +1621,46 @@ function vehicleTrim(body, turret, enemy) {
     bake(g, true);
     for (const m of g.children) {
       vehicleFinish(m, g === top ? 'turret' : 'hull');
+      m.layers.set(1);
+      m.castShadow = false;
     }
   }
+  return [frame, top];
+}
+// Enemy vehicles share immutable buffers, but every hit zone has its own
+// material, dents and belt phase. Never reuse a live vehicle's damage state.
+function copyEnemy(source) {
+  const body = source.body.clone(),
+    copies = new Map();
+  function pair(a, b) {
+    copies.set(a, b);
+    a.children.forEach((child, i) => pair(child, b.children[i]));
+  }
+  pair(source.body, body);
+  const modules = {};
+  for (const [key, node] of Object.entries(source.modules)) {
+    const copy = (modules[key] = copies.get(node));
+    if (node.belt) {
+      copy.belt = copies.get(node.belt);
+      copy.broken = copies.get(node.broken);
+    }
+  }
+  const surfaces = source.surfaces.map((m) => {
+    const mesh = copies.get(m);
+    vehicleFinish(mesh, mesh.userData.module);
+    return mesh;
+  });
+  scene.add(body);
+  return {
+    body,
+    turret: modules.turret,
+    gun: modules.gun,
+    enemy: true,
+    modules,
+    surfaces,
+    label: copies.get(source.label),
+    trim: source.trim.map((g) => copies.get(g)),
+  };
 }
 function tank(enemy) {
   const body = group(scene),
@@ -1771,8 +1873,8 @@ function tank(enemy) {
       node.broken = broken;
     }
   }
-  vehicleTrim(body, turret, enemy);
-  return { body, turret, gun, enemy, modules, surfaces, label };
+  const trim = vehicleTrim(body, turret, enemy);
+  return { body, turret, gun, enemy, modules, surfaces, label, trim };
 }
 
 // Each vehicle owns its material tints. Damage must not recolor other tanks.
@@ -2778,16 +2880,17 @@ function pineMaterial(detail) {
   mat.customProgramCacheKey = () => 'pine' + detail;
   mat.onBeforeCompile = (s) => {
     s.uniforms.grain = { value: grit };
+    s.uniforms.lensScale = lensScale;
     s.vertexShader =
-      'varying vec3 localPt;\n' +
+      'uniform float lensScale; varying vec3 localPt;\n' +
       (detail ? 'attribute vec3 root;\n' : '') +
       s.vertexShader.replace(
         '#include <begin_vertex>',
         '#include <begin_vertex>\nlocalPt=position;\n' +
           (detail
             ? detail === 2
-              ? 'transformed=mix(position,root,smoothstep(16.,38.,length((modelViewMatrix*instanceMatrix)[3].xyz)));'
-              : 'transformed=mix(position,root,smoothstep(38.,80.,length((modelViewMatrix*instanceMatrix)[3].xyz)));'
+              ? 'transformed=mix(position,root,smoothstep(16.,38.,length((modelViewMatrix*instanceMatrix)[3].xyz)/lensScale));'
+              : 'transformed=mix(position,root,smoothstep(38.,80.,length((modelViewMatrix*instanceMatrix)[3].xyz)/lensScale));'
             : ''),
       );
     s.fragmentShader =
@@ -2808,6 +2911,7 @@ function pineMaterial(detail) {
       diffuseColor.rgb*=light*mix(.44+strand*1.19,.12+1.71*furrow,bark);
       diffuseColor.rgb+=vec3(.035,.052,.021)*max(.0,light-1.)*(1.-bark);`,
       );
+    distanceTextures(s);
   };
   return mat;
 }
@@ -2835,14 +2939,14 @@ function renderForest(g, ix, iz, level, shades) {
     list.forEach(([matrix, , t], index) => {
       t.binding = { mesh, index, matrix };
     });
-    if (!level && list.length)
+    if (list.length)
       for (const detail of [1, 2]) {
-        const mesh = batch(g, pines[i][detail], pineMaterials[detail], list, false);
-        mesh.computeBoundingSphere();
-        mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
-        mesh.instanceColor.setUsage(T.DynamicDrawUsage);
-        g.userData.sprays ??= [];
-        g.userData.sprays.push({ mesh, list, radius: detail === 1 ? 85 : 43 });
+        g.userData.sprays.push({
+          list,
+          geometry: pines[i][detail],
+          material: pineMaterials[detail],
+          radius: detail === 1 ? 80 : 38,
+        });
       }
   });
 }
@@ -2883,6 +2987,7 @@ weathered.onBeforeCompile = (shader) => {
         `float metalnessFactor=metalness*(1.-asphalt)*(1.-oxide);`,
       )
       .replace('#include <roughnessmap_fragment>', `float roughnessFactor=.42+.21*oxide+.28*asphalt;`);
+  distanceTextures(shader);
 };
 weathered.defines = { USE_UV: '' };
 function bridgeModel() {
@@ -3099,6 +3204,7 @@ rockMat.onBeforeCompile = (shader) => {
         `
       normal=normalize(normal+mat3(viewMatrix)*vec3(grains.rg-.5,vein-.5)*.69);`,
       );
+  distanceTextures(shader);
 };
 const shadeMat = new T.MeshBasicMaterial({
   map: soft,
@@ -3240,15 +3346,17 @@ const tuft = tuftGeometry(),
   meadow = new T.MeshLambertMaterial({ vertexColors: true, side: T.DoubleSide });
 meadow.onBeforeCompile = (s) => {
   s.uniforms.wind = waterTime;
+  s.uniforms.lensScale = lensScale;
   s.vertexShader =
-    'uniform float wind;\n' +
+    'uniform float wind,lensScale;\n' +
     s.vertexShader.replace(
       '#include <begin_vertex>',
       `
     #include <begin_vertex>
     vec3 base=instanceMatrix[3].xyz;
     transformed.x+=position.y*position.y*.13*sin(wind*2.3+base.z*.41+base.x*.82);
-    transformed*=1.-smoothstep(45.,79.,distance(cameraPosition,base));`,
+    float end=28.+30.*fract(dot(base.xz,vec2(.738,.963)));
+    transformed*=1.-smoothstep(end-9.,end,distance(cameraPosition,base)/lensScale);`,
     );
   s.fragmentShader = s.fragmentShader.replace(
     '#include <normal_fragment_begin>',
@@ -3260,15 +3368,19 @@ meadow.onBeforeCompile = (s) => {
 function loadTile(ix, iz, level) {
   const cx = ix * tileSize,
     cz = iz * tileSize,
-    randLocal = sequence(ix, iz);
+    houses = [];
   const g = new T.Group(),
     land = terrainMesh(cx, cz, level);
   const bindings = [...treesIn(ix, iz)];
+  g.userData.sprays = [];
   g.add(land);
   if (abs(cz) <= 100) {
     const surface = new T.Mesh(waterPlane, water);
     surface.position.set(cx, waterY, cz);
     surface.receiveShadow = true;
+    // The water plane runs under the banks. Draw the ground first so
+    // invisible water fragments fail the depth test before sampling waves.
+    surface.renderOrder = 2;
     g.add(surface);
   }
   if (iz === 0)
@@ -3287,7 +3399,13 @@ function loadTile(ix, iz, level) {
   const shades = [],
     stones = [];
   const shore = shoreStones.get(tileKey(ix, iz));
-  if (shore) batch(g, rocks[level ? 1 : 0], rockMat, shore, !level);
+  let shoreBatches = null;
+  if (shore) {
+    const near = detailBatch(g, rocks[0], rockMat, shore.length);
+    const far = detailBatch(g, rocks[1], rockMat, shore.length);
+    near.castShadow = !level;
+    shoreBatches = { near, far, list: shore };
+  }
   for (const o of nearby(cx, cz)) {
     const { x, z, r, kind } = o,
       y = terrainHeight(x, z);
@@ -3298,6 +3416,7 @@ function loadTile(ix, iz, level) {
       root.rotation.y = o.angle;
       o.collider.binding = { root, level };
       bindings.push(o.collider);
+      houses.push(o.collider);
       syncHouse(o.collider);
     }
     if (!level) {
@@ -3312,64 +3431,50 @@ function loadTile(ix, iz, level) {
       shades.push([dummy.matrix.clone()]);
     }
   }
-  batch(g, rocks[0], rockMat, stones, !level);
+  batch(g, rocks[level === 2 ? 1 : 0], rockMat, stones, !level);
   renderForest(g, ix, iz, level, shades);
   batch(g, shadePlane, shadeMat, shades, false);
-  const grassClumps = [];
-  let patch;
-  if (!level) {
-    for (let i = 0; i < 5600; i++) {
-      const x = cx + randLocal(-50, 50),
-        z = cz + randLocal(-50, 50);
-      if (abs(z - river(x)) < 21 || abs(roadDistance(x, z)) < randLocal(3.9, 5.6)) continue;
-      const h = randLocal(0.28, 0.94),
-        light = randLocal(0.39, 0.91);
-      place(
-        grassClumps,
-        x,
-        terrainHeight(x, z) - 0.055,
-        z,
-        h * 2,
-        h,
-        randLocal(0, pi),
-        new T.Color(light * 0.8, light, light * 0.81),
-      );
+  const cells = [];
+  for (let dx = -40; dx <= 40; dx += grassCellSize)
+    for (let dz = -40; dz <= 40; dz += grassCellSize) {
+      const x = cx + dx,
+        z = cz + dz;
+      cells.push({ x, z, y: terrainHeight(x, z) });
     }
-    const mesh = batch(g, tuft, meadow, grassClumps, false);
-    if (mesh) {
-      mesh.computeBoundingSphere();
-      mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
-      mesh.instanceColor.setUsage(T.DynamicDrawUsage);
-      // Reuse the tree instance culling pass beyond the last visible blade.
-      patch = { mesh, list: grassClumps, radius: 84 };
-      g.userData.sprays ??= [];
-      g.userData.sprays.push(patch);
-    }
+  let baseGeometry = land.geometry;
+  let fineGeometry = null;
+  function invalidateFine() {
+    fineGeometry?.dispose();
+    fineGeometry = null;
   }
-  function clearGrass() {
-    if (!patch) return;
-    patch.list = grassClumps.filter(([matrix]) => {
-      const e = matrix.elements;
-      return abs(craterAt(e[12], e[14])) <= 0.015;
-    });
-    lastWoodX = Infinity;
-  }
-  if (impactTiles.has(tileKey(ix, iz))) clearGrass();
   scene.add(g);
   return {
     level,
+    group: g,
+    cx,
+    cz,
+    cy: terrainHeight(cx, cz),
+    cells,
+    houses,
+    shore: shoreBatches,
     land,
+    focusTerrain(high) {
+      if (!level) return;
+      if (high) fineGeometry ??= terrainMesh(cx, cz, 0).geometry;
+      land.geometry = high ? fineGeometry : baseGeometry;
+    },
     refreshLand() {
-      const next = terrainMesh(cx, cz, level);
-      land.geometry.dispose();
-      land.geometry = next.geometry;
-      clearGrass();
+      baseGeometry.dispose();
+      invalidateFine();
+      baseGeometry = land.geometry = terrainMesh(cx, cz, level).geometry;
+      lastWoodX = Infinity;
     },
     sprays: g.userData.sprays,
     dispose() {
       scene.remove(g);
       for (const o of bindings) o.binding = null;
-      land.geometry.dispose();
+      baseGeometry.dispose();
+      invalidateFine();
       for (const mesh of [...g.children]) if (mesh.userData.persistent) g.remove(mesh);
       g.traverse((o) => {
         if (o.isInstancedMesh && !o.userData.persistent) o.dispose();
@@ -3377,27 +3482,184 @@ function loadTile(ix, iz, level) {
     },
   };
 }
+// Grass is deterministic per 20 m square. Only create the squares the
+// current lens can resolve. Keep them until their parent tile streams out.
+const grassCellSize = 20,
+  clumpsPerCell = 224;
+function growGrass(x, z) {
+  const roll = sequence(x, z),
+    list = [];
+  for (let i = 0; i < clumpsPerCell; i++) {
+    const px = x + roll(-10, 10),
+      pz = z + roll(-10, 10);
+    if (abs(pz - river(px)) < 21 || abs(roadDistance(px, pz)) < roll(3.9, 5.6)) continue;
+    const h = roll(0.28, 0.94),
+      light = roll(0.39, 0.91);
+    place(
+      list,
+      px,
+      terrainHeight(px, pz) - 0.055,
+      pz,
+      h * 2,
+      h,
+      roll(0, pi),
+      new T.Color(light * 0.8, light, light * 0.81),
+    );
+  }
+  return list;
+}
+function detailBatch(parent, geo, material, capacity) {
+  const mesh = new T.InstancedMesh(geo, material, capacity);
+  mesh.count = 0;
+  mesh.visible = false;
+  mesh.frustumCulled = false; // individual instances have already passed the lens test
+  mesh.receiveShadow = true;
+  mesh.layers.set(1);
+  mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
+  parent.add(mesh);
+  return mesh;
+}
+function finishBatch(mesh, count) {
+  mesh.count = count;
+  mesh.visible = count > 0;
+  if (count) {
+    // Only the compacted prefix is drawn. Avoid uploading the whole tile
+    // when a narrow sight shows a handful of grass clumps.
+    for (const attribute of [mesh.instanceMatrix, mesh.instanceColor]) {
+      if (!attribute) continue;
+      attribute.clearUpdateRanges();
+      attribute.addUpdateRange(0, count * attribute.itemSize);
+      attribute.needsUpdate = true;
+    }
+  }
+}
+const detailFrustum = new T.Frustum(),
+  viewProjection = new T.Matrix4(),
+  candidateSphere = new T.Sphere();
+function visibleDetail(x, y, z, radius) {
+  candidateSphere.center.set(x, y, z);
+  candidateSphere.radius = radius;
+  return detailFrustum.intersectsSphere(candidateSphere);
+}
+function fillGrass(tile, position, zoom) {
+  let n = 0;
+  const radius = 58 * zoom + 4;
+  for (const cell of tile.cells) {
+    const { x, z } = cell;
+    if (hypot(x - position.x, z - position.z) > radius + 15 || !visibleDetail(x, cell.y, z, 20)) continue;
+    cell.list ??= growGrass(x, z);
+    for (const [matrix, color] of cell.list) {
+      const m = matrix.elements,
+        px = m[12],
+        pz = m[14];
+      const dx = px - position.x,
+        dz = pz - position.z;
+      // Stable, staggered disappearances, with a scale fade in the vertex shader.
+      const hash = px * 0.738 + pz * 0.963;
+      const end = (28 + 30 * (hash - Math.floor(hash))) * zoom + 4;
+      if (dx * dx + dz * dz > end * end || !visibleDetail(px, m[13], pz, 3)) continue;
+      if (impactTiles.size && abs(craterAt(px, pz)) > 0.015) continue;
+      const mesh = (tile.blades ??= detailBatch(
+        tile.group,
+        tuft,
+        meadow,
+        tile.cells.length * clumpsPerCell,
+      ));
+      mesh.setMatrixAt(n, matrix);
+      mesh.setColorAt(n++, color);
+    }
+  }
+  if (tile.blades) finishBatch(tile.blades, n);
+}
+function fillBranches(tile, position, zoom) {
+  for (const batch of tile.sprays) {
+    const { list, radius, geometry, material } = batch;
+    const range = radius * zoom + 4;
+    let n = 0;
+    for (const [matrix, color, tree] of list) {
+      const { x, y, z, height } = tree;
+      if ((position.x - x) ** 2 + (position.z - z) ** 2 > range * range) continue;
+      if (!visibleDetail(x, y + height * 0.5, z, height * (tree.down ? 1.55 : 0.72) + 3)) continue;
+      const mesh = (batch.mesh ??= detailBatch(tile.group, geometry, material, list.length));
+      mesh.setMatrixAt(n, matrix);
+      mesh.setColorAt(n++, color);
+    }
+    if (batch.mesh) finishBatch(batch.mesh, n);
+  }
+}
+function updateStructures(tile, position, zoom) {
+  for (const house of tile.houses) {
+    const b = house.binding;
+    const gap = hypot(house.x - position.x, house.z - position.z);
+    const visible = visibleDetail(house.x, house.h - 3, house.z, 14);
+    const level = gap < 48 || (visible && gap / zoom < (b.level ? 78 : 92)) ? 0 : 1;
+    if (b.level !== level) {
+      b.level = level;
+      if (!house.stage) syncHouse(house);
+    }
+  }
+  if (!tile.shore) return;
+  let fine = 0,
+    low = 0;
+  const { near, far, list } = tile.shore;
+  for (const [matrix] of list) {
+    const m = matrix.elements;
+    const d = hypot(m[12] - position.x, m[14] - position.z);
+    if (d > 44 && !visibleDetail(m[12], m[13], m[14], 4)) continue;
+    if (d / zoom < 50) near.setMatrixAt(fine++, matrix);
+    else far.setMatrixAt(low++, matrix);
+  }
+  finishBatch(near, fine);
+  finishBatch(far, low);
+}
 const tiles = new Map();
 let lastWoodX = Infinity,
-  lastWoodZ = Infinity;
+  lastWoodZ = Infinity,
+  lastWoodY = Infinity,
+  lastZoom = 0,
+  lastAspect = 0;
+const lastView = new T.Quaternion();
 function updateForest(position) {
-  if (hypot(position.x - lastWoodX, position.z - lastWoodZ) < 4) return;
+  const zoom = lensScale.value;
+  const y = position.y ?? camera.position.y;
+  // Padding covers small head movements. A lens change invalidates the
+  // selection even when a stationary player only turns the camera.
+  if (
+    hypot(position.x - lastWoodX, position.z - lastWoodZ, y - lastWoodY) < 2 &&
+    lastZoom === zoom &&
+    lastAspect === camera.aspect &&
+    lastView.angleTo(camera.quaternion) < 0.025 / zoom
+  )
+    return;
   lastWoodX = position.x;
+  lastWoodY = y;
   lastWoodZ = position.z;
-  for (const { sprays } of tiles.values())
-    if (sprays)
-      for (const { mesh, list, radius } of sprays) {
-        let i = 0;
-        for (const [matrix, color] of list) {
-          const m = matrix.elements;
-          if ((position.x - m[12]) ** 2 + (position.z - m[14]) ** 2 > radius ** 2) continue;
-          mesh.setMatrixAt(i, matrix);
-          mesh.setColorAt(i++, color);
-        }
-        mesh.count = i;
-        mesh.visible = i !== 0;
-        mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = true;
-      }
+  lastZoom = zoom;
+  lastAspect = camera.aspect;
+  lastView.copy(camera.quaternion);
+  camera.updateMatrixWorld();
+  const view = renderLens();
+  detailFrustum.setFromProjectionMatrix(
+    viewProjection.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse),
+  );
+  for (const tile of tiles.values()) {
+    updateStructures(tile, position, zoom);
+    tile.focusTerrain(
+      zoom > 1.1 &&
+        visibleDetail(tile.cx, tile.cy, tile.cz, 82) &&
+        hypot(tile.cx - position.x, tile.cz - position.z) < zoom * 70 + 55,
+    );
+    if (
+      hypot(tile.cx - position.x, tile.cz - position.z) > 80 * zoom + 78 ||
+      !visibleDetail(tile.cx, tile.cy, tile.cz, 91)
+    ) {
+      if (tile.blades) finishBatch(tile.blades, 0);
+      for (const b of tile.sprays) if (b.mesh) finishBatch(b.mesh, 0);
+      continue;
+    }
+    fillBranches(tile, position, zoom);
+    fillGrass(tile, position, zoom);
+  }
 }
 let lastTile = '',
   queue = [];
@@ -3424,16 +3686,30 @@ function streamWorld(p, dt) {
         tile.dispose();
         tiles.delete(key);
       }
-    queue.sort((a, b) => a.d - b.d);
   }
-  // Fill immediately on spawn/teleport, amortize normal travel over several frames.
-  const budget = !lastTile || tiles.size < 30 ? 49 : 3;
+  // Re-rank pending tiles after a turn, even while staying in the same tile.
+  // Physics uses the world records and never waits for this queue.
+  if (queue.length) {
+    const view = renderLens();
+    detailFrustum.setFromProjectionMatrix(
+      viewProjection.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse),
+    );
+    for (const item of queue) {
+      const x = item.x * tileSize,
+        z = item.z * tileSize;
+      item.urgent = item.d <= 1 || visibleDetail(x, terrainHeight(x, z), z, 86);
+    }
+    queue.sort((a, b) => Number(b.urgent) - Number(a.urgent) || a.d - b.d);
+  }
+  // Fill gaps in the visible landscape immediately. Upgrades to existing
+  // tiles and loading behind the player can be spread over multiple frames.
+  const budget = max(3, queue.filter((item) => item.urgent && !tiles.has(item.key)).length);
   lastTile = center;
   for (let i = 0; i < budget && queue.length; i++) {
     const { key, x, z, level } = queue.shift();
     tiles.get(key)?.dispose();
     tiles.set(key, loadTile(x, z, level));
-    if (!level) lastWoodX = Infinity;
+    lastWoodX = Infinity;
   }
 }
 
@@ -4583,13 +4859,16 @@ function createFilmPass() {
       depthMap: { value: beauty.depthTexture },
       haze: { value: blur[1].texture },
       pixel: { value: pixel },
+      lensScale,
+      crop: { value: new T.Vector2(1, 1) },
       light: { value: light },
       lens: { value: new T.Vector2() },
       clip: { value: new T.Vector2(camera.near, camera.far) },
     },
     `
     uniform sampler2D image,depthMap,haze;
-    uniform vec2 pixel,lens,clip;
+    uniform vec2 pixel,lens,clip,crop;
+    uniform float lensScale;
     uniform vec3 light;
     vec3 pointAt(vec2 uv){
       float depth=texture2D(depthMap,uv).r;
@@ -4604,22 +4883,29 @@ function createFilmPass() {
     }
     float contact(float noise){
       vec3 p=pointAt(st);
-      if(-p.z>105.)return 1.;
+      float depth=-p.z/lensScale;
+      if(depth>95.)return 1.;
       vec3 n=normalize(cross(tangentAt(p,vec2(pixel.x,0.)),tangentAt(p,vec2(0.,pixel.y))));
       float a=noise*6.283185;
       vec2 ray=vec2(cos(a),sin(a));
       vec2 radius=min(vec2(.10),.48/(-p.z*lens));
       float sum=0.;
-      for(int i=0;i<24;i++){
-        float r=(float(i)+.6)/24.;
+      int taps=depth<23.?20:(depth<48.?12:6);
+      for(int i=0;i<20;i++){
+        if(i>=taps)break;
+        float r=(float(i)+.6)/float(taps);
         vec3 d=pointAt(st+ray*(pixel*1.8+radius*r*r))-p;
         float dist=length(d);
         sum+=max(0.,dot(n,d)/max(.0001,dist)-.13)*(1.-smoothstep(.08,.94,dist));
         ray=mat2(-.73737,.67549,-.67549,-.73737)*ray;
       }
-      return 1.-min(.53,sum*.078)*(1.-smoothstep(38.,105.,-p.z));
+      return 1.-min(.53,sum*1.872/float(taps))*(1.-smoothstep(38.,95.,depth));
     }
     void main(){
+      if(any(greaterThan(abs(st-.5)*crop,vec2(.5)))){
+        gl_FragColor=vec4(.02,.043,.067,1.);
+        return;
+      }
       float noise=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.0058388))));
       vec3 c=texture2D(image,st).rgb;
       vec3 edge=.25*(texture2D(image,st+pixel).rgb+texture2D(image,st-pixel).rgb+
@@ -4649,12 +4935,30 @@ function createFilmPass() {
   const reflected = new T.PerspectiveCamera(),
     forward = new V();
   const clipBank = [new T.Plane(new V(0, 1, 0), -waterY)];
-  function reflectRiver() {
-    if (abs(camera.position.z) > 240 || camera.position.y <= waterY) {
+  // Test short sections of the winding river. The full water tiles extend
+  // through the banks and their bounds would trigger a mirror almost everywhere.
+  const riverSections = [];
+  for (let x = -extent; x < extent; x += 25) {
+    const z = river(x + 12.5);
+    riverSections.push(new T.Box3(new V(x, waterY - 0.1, z - 30), new V(x + 25, waterY + 0.1, z + 30)));
+  }
+  const riverView = new T.Frustum(),
+    projection = new T.Matrix4();
+  function reflectRiver(view) {
+    riverView.setFromProjectionMatrix(
+      projection.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse),
+    );
+    if (
+      camera.position.y <= waterY ||
+      !riverSections.some(
+        (box) => box.distanceToPoint(camera.position) < 245 && riverView.intersectsBox(box),
+      )
+    ) {
       riverMap.value = null;
       return;
     }
-    reflected.copy(camera, false);
+    reflected.copy(view, false);
+    reflected.layers.set(0);
     reflected.position.y = 2 * waterY - camera.position.y;
     camera.getWorldDirection(forward);
     forward.y *= -1;
@@ -4664,13 +4968,20 @@ function createFilmPass() {
     reflected.updateMatrixWorld();
     riverMatrix.value.multiplyMatrices(reflected.projectionMatrix, reflected.matrixWorldInverse);
     riverMap.value = mirror.texture;
-    const planes = renderer.clippingPlanes;
-    water.visible = false;
-    renderer.clippingPlanes = clipBank;
-    renderer.setRenderTarget(mirror);
-    renderer.render(scene, reflected);
-    renderer.clippingPlanes = planes;
-    water.visible = true;
+    const planes = renderer.clippingPlanes,
+      shadows = sun.castShadow;
+    try {
+      water.visible = false;
+      // Shadow casters are rendered once for the main camera, never twice.
+      sun.castShadow = false;
+      renderer.clippingPlanes = clipBank;
+      renderer.setRenderTarget(mirror);
+      renderer.render(scene, reflected);
+    } finally {
+      renderer.clippingPlanes = planes;
+      sun.castShadow = shadows;
+      water.visible = true;
+    }
   }
   return function renderFrame() {
     renderer.getDrawingBufferSize(size);
@@ -4681,9 +4992,15 @@ function createFilmPass() {
       pixel.set(1 / size.x, 1 / size.y);
     }
     camera.updateMatrixWorld();
-    reflectRiver();
+    const view = renderLens();
+    const side = min(size.x, size.y);
+    if (scoped)
+      beauty.viewport.set(Math.floor((size.x - side) / 2), Math.floor((size.y - side) / 2), side, side);
+    else beauty.viewport.set(0, 0, size.x, size.y);
+    film.uniforms.crop.value.set(size.x / beauty.viewport.z, size.y / beauty.viewport.w);
+    reflectRiver(view);
     renderer.setRenderTarget(beauty);
-    renderer.render(scene, camera);
+    renderer.render(scene, view);
     quad.material = glow;
     for (let i = 0; i < 2; i++) {
       glow.uniforms.source.value = i ? blur[0].texture : beauty.texture;
@@ -4711,7 +5028,8 @@ const renderFrame = createFilmPass();
 <script>
 'use strict';
 const player = tank(false),
-  foes = Array.from({ length: 8 }, () => tank(true)),
+  firstEnemy = tank(true),
+  foes = [firstEnemy, ...Array.from({ length: 7 }, () => copyEnemy(firstEnemy))],
   units = [player, ...foes],
   wakes = units.map(() => new T.Vector4(0, 0, 0, 0));
 const keys = new Set(),
@@ -4891,6 +5209,8 @@ function updateLens() {
   const baseFov = camera.aspect < 1.3 ? 64 : 54;
   camera.fov = scoped ? (360 / pi) * Math.atan(Math.tan((baseFov * pi) / 360) / magnification) : baseFov;
   camera.updateProjectionMatrix();
+  // Projected size, including portrait FOV and the actual optical zoom.
+  lensScale.value = camera.projectionMatrix.elements[5] * Math.tan((baseFov * pi) / 360);
   $('hud').classList.toggle('scoped', scoped);
   $('zoomKey').textContent = scoped ? '右键退出' : '右键开镜';
   dirty = true;
@@ -5250,7 +5570,6 @@ function steer(dt) {
     oldHeight = p.body.position.y;
   drive(p, dt);
   pose(p);
-  streamWorld(p, dt);
   const moved = hypot(p.x - oldX, p.z - oldZ);
   travelPhase += moved * 1.18;
   const bumps = sin(travelPhase) * 0.008 + sin(travelPhase * 2.34) * 0.003;
@@ -5270,6 +5589,7 @@ function steer(dt) {
   }
   camera.updateMatrixWorld();
   sky.position.copy(camera.position);
+  streamWorld(p, dt);
 
   const crossY = (scoped ? 0 : 0.18) + ride * (scoped ? 2.8 : 2.1);
   $('sight').style.top = (1 - crossY) * 50 + '%';
@@ -5989,7 +6309,12 @@ function loop(now) {
     }
     return;
   }
-  if (mode !== 'play' || (!active && !dirty && !queue.length)) return;
+  if (mode !== 'play') return;
+  if (!active && !dirty) {
+    // Filling off-screen tiles must not redraw a stationary scene.
+    if (queue.length) streamWorld(player, 0);
+    return;
+  }
   dirty = false;
   if (active) clock += dt;
   recoil *= Math.exp(-10 * dt);
@@ -6011,7 +6336,10 @@ function loop(now) {
   if (active) routesTo(player);
   foes.forEach((e, i) => {
     if (player.hp && e.hp && active) enemyAI(e, dt, i);
-    e.body.visible = !!(e.hp || e.wreck) && distance(e, player) < 285;
+    const gap = distance(e, player);
+    e.body.visible = !!(e.hp || e.wreck) && gap < 285;
+    const detail = gap / lensScale.value < (e.trim[0].visible ? 66 : 57);
+    for (const trim of e.trim) trim.visible = detail;
   });
   advanceFences(dt);
   effects(dt);
