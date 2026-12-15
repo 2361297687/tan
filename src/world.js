@@ -206,7 +206,7 @@ function conifer(variant) {
   }
   const twigs = sequence(42, variant),
     fine = sequence(132, variant);
-  const tiers = 9 + variant,
+  const tiers = 12 + variant,
     start = 0.17 + 0.045 * variant;
   for (let i = 0; i < tiers; i++) {
     const t = i / tiers,
@@ -217,13 +217,13 @@ function conifer(variant) {
     for (let j = 0; j < n; j++) {
       const a = phase + ((j + roll(-0.18, 0.18)) * 2 * pi) / n,
         length = r * roll(0.68, 1.08),
-        width = roll(2.6, 4.1) / n,
+        width = roll(1.63, 3.02) / n,
         low = y + roll(-0.034, 0.04),
         light = roll(0.56, 1.24) * (0.68 + 0.6 * t);
-      const peak = radial(a, min(1, y + roll(0.1, 0.163)), 0.003),
+      const peak = radial(a, min(1, y + roll(0.064, 0.125)), 0.003),
         tip = radial(a, low, length),
-        left = radial(a - width, y + 0.035, length * 0.56),
-        right = radial(a + width, y + 0.035, length * 0.56);
+        left = radial(a - width, y + 0.035, length * 0.43),
+        right = radial(a + width, y + 0.035, length * 0.43);
       face(core, peak, tip, left, leaf, light);
       face(core, peak, right, tip, leaf, light * 0.85);
       face(core, left, tip, right, leaf, light * 0.42);
@@ -268,7 +268,7 @@ function conifer(variant) {
               f = 0.32 + 0.135 * n,
               span = fine(0.009, 0.026) * (1 - 0.52 * t);
             const stem = fork.map((v, i) => v + (end[i] - v) * f);
-            const start = stem.map((v, i) => v - 0.26 * (end[i] - fork[i]));
+            const start = stem.map((v, i) => v - 0.15 * (end[i] - fork[i]));
             const theta = a + offset + side * fine(0.48, 1.31);
             const bud = [
               stem[0] + cos(theta) * span,
@@ -276,6 +276,18 @@ function conifer(variant) {
               stem[2] + sin(theta) * span,
             ];
             face(needles, bud, start, stem, leaf, light * fine(0.76, 1.68), stem);
+            // Short drooping fans extend beyond each fork in several planes.
+            for (let j = 0; j < 4; j++) {
+              const direction = theta + fine(-1.1, 1.1);
+              const reach = fine(0.009, 0.026) * (1 - 0.38 * t);
+              const point = [
+                bud[0] + reach * cos(direction),
+                bud[1] + fine(-0.028, 0.009),
+                bud[2] + reach * sin(direction),
+              ];
+              const spur = bud.map((v, l) => v + 0.32 * (stem[l] - v));
+              face(needles, point, bud, spur, leaf, light * fine(0.88, 1.94), stem);
+            }
           }
           face(
             sprays,
@@ -328,8 +340,10 @@ function pineMaterial(detail) {
       float noise=texture2D(grain,uvP).r;
       float fine=texture2D(grain,uvP*3.4).g;
       float clump=texture2D(grain,p*.87).g;
-      float light=clamp(.96+1.75*(noise-.5)+1.55*(fine-.5)+1.4*(clump-.5),.24,2.);
-      diffuseColor.rgb*=light;
+      float light=clamp(1.05+1.75*(noise-.5)+1.55*(fine-.5)+1.4*(clump-.5),.24,2.);
+      float strand=texture2D(grain,vec2(p.x*36.,p.y*6.)).r;
+      float furrow=texture2D(grain,grainUV*vec2(47.,1.9)).g;
+      diffuseColor.rgb*=light*mix(.44+strand*1.19,.12+1.71*furrow,bark);
       diffuseColor.rgb+=vec3(.035,.052,.021)*max(.0,light-1.)*(1.-bark);`,
       );
   };
@@ -378,20 +392,35 @@ for (const [name, color] of [
 ]) {
   houseTypes[name] = [chalet(true, color), chalet(false, color)];
 }
-const weathered = metal.clone();
+const weathered = new T.MeshStandardMaterial({ vertexColors: true, metalness: 0.49, roughness: 0.61 });
 weathered.onBeforeCompile = (shader) => {
   shader.uniforms.wearTex = { value: grit };
   shader.fragmentShader =
     'uniform sampler2D wearTex;\n' +
-    shader.fragmentShader.replace(
-      '#include <color_fragment>',
-      `
+    shader.fragmentShader
+      .replace(
+        '#include <color_fragment>',
+        `
     #include <color_fragment>
     float tarnish=texture2D(wearTex,vUv*vec2(.27,.09)).r;
-    float grain=texture2D(wearTex,vUv*.93).r;
-    diffuseColor.rgb*=.53+.6*tarnish+.34*grain;
+    vec2 pitting=texture2D(wearTex,vUv*.93).rg-.5;
+    float grain=pitting.x+.5;
+    float oxide=smoothstep(.49,.72,tarnish+.22*grain);
+    float asphalt=step(vColor.g,vColor.r);
+    diffuseColor.rgb*=.32+.66*tarnish+.77*grain;
+    diffuseColor.rgb*=1.+.9*(texture2D(wearTex,vUv*2.1).g-.5);
     diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.155,.073,.031),.43*smoothstep(.61,.9,tarnish));`,
-    );
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `
+       normal=normalize(normal+mat3(viewMatrix)*vec3(pitting.x,.0,pitting.y)*(.14+.59*asphalt));`,
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        `float metalnessFactor=metalness*(1.-asphalt)*(1.-oxide);`,
+      )
+      .replace('#include <roughnessmap_fragment>', `float roughnessFactor=.42+.21*oxide+.28*asphalt;`);
 };
 weathered.defines = { USE_UV: '' };
 function bridgeModel() {
@@ -453,6 +482,10 @@ function bridgeModel() {
   for (const side of [-1, 1]) {
     for (const x of [1.54, 1.99]) box(g, 0x494540, x * side, 1.523, 0, 0.35, 0.004, 55.8, weathered);
   }
+  for (const m of g.children) {
+    const color = m.userData.tint.getHex();
+    if (color === steel || color === concrete) m.material = weathered;
+  }
   bake(g);
   return g;
 }
@@ -465,6 +498,7 @@ function approachModel() {
     cyl(g, 0x564536, 11, 4.2, z, 0.13, 9);
     box(g, 0x433c2c, 11, 8.25, z, 2.94, 0.16, 0.16);
     for (const k of [-1, 1]) {
+      for (let j = 0; j < 4; j++) cyl(g, 0x7b8b81, 11 + k * 1.2, 8.38 + j * 0.085, z, 0.137, 0.048);
       cyl(g, 0x4a5055, 11 + k * 1.2, 8.5, z, 0.1, 0.4);
       if (i < 2) {
         const cord = new T.QuadraticBezierCurve3(
@@ -472,7 +506,7 @@ function approachModel() {
           new V(11 + k * 1.2, 6.8, z + 9),
           new V(11 + k * 1.2, 8.7, z + 18),
         );
-        part(g, new T.TubeGeometry(cord, 8, 0.022, 4), 0x312c23, 0, 0, 0);
+        part(g, new T.TubeGeometry(cord, 32, 0.022, 8), 0x312c23, 0, 0, 0);
       }
     }
   }
@@ -480,8 +514,11 @@ function approachModel() {
   return g;
 }
 const approachAsset = approachModel();
+const waterY = -0.55,
+  riverMap = { value: null },
+  riverMatrix = { value: new T.Matrix4() };
 const water = new T.MeshPhongMaterial({
-  color: 0x347886,
+  color: 0x234b50,
   shininess: 65,
   specular: 0xb6dbe9,
   side: T.DoubleSide,
@@ -490,6 +527,8 @@ const waterTime = { value: 0 };
 water.onBeforeCompile = (s) => {
   s.uniforms.waves = { value: grit };
   s.uniforms.time = waterTime;
+  s.uniforms.riverMap = riverMap;
+  s.uniforms.riverMatrix = riverMatrix;
   s.vertexShader =
     'varying vec2 flow;\n' +
     s.vertexShader.replace(
@@ -499,27 +538,45 @@ water.onBeforeCompile = (s) => {
  flow=(modelMatrix*vec4(position,1.)).xz;`,
     );
   s.fragmentShader =
-    'uniform sampler2D waves; uniform float time; varying vec2 flow;\n' +
+    'uniform sampler2D waves,riverMap; uniform mat4 riverMatrix; uniform float time; varying vec2 flow;\n' +
     s.fragmentShader
       .replace(
         '#include <normal_fragment_maps>',
         `
  vec2 ripple=texture2D(waves,flow*vec2(.026,.08)+vec2(time*.015,0.)).rg+
  texture2D(waves,flow*vec2(.08,.034)-time*.009).rg-1.;
- normal=normalize(normal+mat3(viewMatrix)*vec3(ripple.x,0.,ripple.y)*.34);`,
+ ripple+=.43*(texture2D(waves,flow*vec2(.21,.48)+vec2(.013,-.027)*time).rg-.5);
+ normal=normalize(normal+mat3(viewMatrix)*vec3(ripple.x,0.,ripple.y)*.24);`,
       )
       .replace(
         '#include <opaque_fragment>',
         `
  float fresnel=pow(1.-abs(dot(normal,normalize(vViewPosition))),3.);
- outgoingLight+=.045*(sin(flow.y*2.1+sin(flow.x*.38+time)*1.7)+.65)*vec3(.45,.84,1.);
- outgoingLight=mix(outgoingLight,vec3(.29,.56,.71),.63*fresnel);
+ vec4 mirrorUV=riverMatrix*vec4(flow.x,${waterY},flow.y,1.);
+ vec2 uvRiver=mirrorUV.xy/mirrorUV.w*.5+.5;
+ vec3 reflected=texture2D(riverMap,clamp(uvRiver+ripple*vec2(.025,.105),.001,.999)).rgb;
+ float valid=step(.0001,dot(reflected,reflected));
+ reflected=mix(vec3(.32,.46,.51),reflected,valid);
+ outgoingLight=mix(outgoingLight,reflected*vec3(.8,.95,1.),.22+.66*fresnel)+reflectedLight.directSpecular*.48;
  #include <opaque_fragment>`,
       );
 };
 const waterPlane = new T.PlaneGeometry(tileSize, tileSize).rotateX(-pi / 2);
-const rocks = [new T.DodecahedronGeometry(1, 1), new T.DodecahedronGeometry(1)];
-const rockMat = new T.MeshLambertMaterial({ color: 0x989282 });
+function boulder(detail) {
+  const geo = new T.DodecahedronGeometry(1, detail),
+    p = geo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i),
+      y = p.getY(i),
+      z = p.getZ(i);
+    const edge = 0.97 + 0.07 * sin(7 * x + 5 * y) * cos(5 * z - 3 * x) + 0.039 * sin(11 * z + 8 * y);
+    p.setXYZ(i, x * edge, min(0.84 + 0.104 * x - 0.07 * z, y * edge), z * edge);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+const rocks = [boulder(4), boulder(1)];
+const rockMat = new T.MeshStandardMaterial({ color: 0x88847e, roughness: 0.84 });
 rockMat.onBeforeCompile = (shader) => {
   shader.uniforms.mineral = { value: grit };
   shader.uniforms.stain = { value: soil };
@@ -533,9 +590,10 @@ rockMat.onBeforeCompile = (shader) => {
     );
   shader.fragmentShader =
     'varying vec3 vStone; uniform sampler2D mineral,stain;\n' +
-    shader.fragmentShader.replace(
-      '#include <color_fragment>',
-      `
+    shader.fragmentShader
+      .replace(
+        '#include <color_fragment>',
+        `
     #include <color_fragment>
     vec3 weights=abs(normalize(cross(dFdx(vStone),dFdy(vStone))));
     weights=pow(weights,vec3(4.));
@@ -545,11 +603,17 @@ rockMat.onBeforeCompile = (shader) => {
                +texture2D(mineral,vStone.xz*.49).rgb*weights.y
                +texture2D(mineral,vStone.yz*.49).rgb*weights.x;
     float mottle=texture2D(stain,vStone.zy*.22+vStone.x*.11).r;
-    float vein=texture2D(mineral,uvStone*vec2(.08,.78)+grains.gb*.034).r;
+    float strata=texture2D(stain,uvStone*vec2(.11,.28)).r;
+    float vein=texture2D(mineral,uvStone*vec2(.11,.35)+strata*.24).r;
     float bands=smoothstep(.45,.61,vein);
-    diffuseColor.rgb*=mix(vec3(.67,.71,.76),vec3(1.36,1.29,1.21),bands);
-    diffuseColor.rgb*=clamp(.70+1.1*mottle+1.85*(grains.r-.5),.45,1.72);`,
-    );
+    diffuseColor.rgb*=mix(vec3(.72,.68,.60),vec3(1.13,1.09,1.01),bands);
+    diffuseColor.rgb*=clamp(.39+1.17*mottle+1.03*strata+.89*(grains.r-.5),.38,1.56);`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `
+      normal=normalize(normal+mat3(viewMatrix)*vec3(grains.rg-.5,vein-.5)*.69);`,
+      );
 };
 const shadeMat = new T.MeshBasicMaterial({
   map: soft,
@@ -646,6 +710,68 @@ function batch(g, geometry, material, list, casts) {
   g.add(mesh);
   return mesh;
 }
+// Clumps use bent, tapered leaves with darker roots. A tile's random
+// sequence is independent of the clump mesh and of combat effects.
+function tuftGeometry() {
+  const roll = sequence(49, 52),
+    p = [],
+    tints = [];
+  for (let i = 0; i < 32; i++) {
+    const angle = roll(0, 2 * pi),
+      radius = roll(0.02, 0.42),
+      x = radius * cos(angle),
+      z = radius * sin(angle);
+    const h = roll(0.29, 0.92) * (1 - radius * 0.78),
+      width = roll(0.007, 0.016),
+      lean = roll(0.047, 0.23);
+    const tip = new T.Color(roll() > 0.78 ? 0xcfb559 : 0x94a345);
+    function add(t, side) {
+      const w = width * side * (1 - 0.73 * t);
+      p.push(
+        x + cos(angle) * t * t * lean - sin(angle) * w,
+        h * t,
+        z + sin(angle) * t * t * lean + cos(angle) * w,
+      );
+      const shade = 0.16 + 0.92 * t;
+      tints.push(tip.r * shade, tip.g * shade, tip.b * shade);
+    }
+    add(0, -1);
+    add(0, 1);
+    add(0.58, -1);
+    add(0.58, -1);
+    add(0, 1);
+    add(0.58, 1);
+    add(0.58, -1);
+    add(0.58, 1);
+    add(1, 0);
+  }
+  const geo = new T.BufferGeometry();
+  geo.setAttribute('position', new T.Float32BufferAttribute(p, 3));
+  geo.setAttribute('color', new T.Float32BufferAttribute(tints, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+const tuft = tuftGeometry(),
+  meadow = new T.MeshLambertMaterial({ vertexColors: true, side: T.DoubleSide });
+meadow.onBeforeCompile = (s) => {
+  s.uniforms.wind = waterTime;
+  s.vertexShader =
+    'uniform float wind;\n' +
+    s.vertexShader.replace(
+      '#include <begin_vertex>',
+      `
+    #include <begin_vertex>
+    vec3 base=instanceMatrix[3].xyz;
+    transformed.x+=position.y*position.y*.13*sin(wind*2.3+base.z*.41+base.x*.82);
+    transformed*=1.-smoothstep(45.,79.,distance(cameraPosition,base));`,
+    );
+  s.fragmentShader = s.fragmentShader.replace(
+    '#include <normal_fragment_begin>',
+    `
+    #include <normal_fragment_begin>
+    normal=normalize(mat3(viewMatrix)*vec3(0.,1.,0.)+.36*normal);`,
+  );
+};
 function loadTile(ix, iz, level) {
   const cx = ix * tileSize,
     cz = iz * tileSize,
@@ -656,7 +782,7 @@ function loadTile(ix, iz, level) {
   g.add(land);
   if (abs(cz) <= 100) {
     const surface = new T.Mesh(waterPlane, water);
-    surface.position.set(cx, -0.55, cz);
+    surface.position.set(cx, waterY, cz);
     surface.receiveShadow = true;
     g.add(surface);
   }
@@ -705,13 +831,13 @@ function loadTile(ix, iz, level) {
   renderForest(g, ix, iz, level, shades);
   batch(g, shadePlane, shadeMat, shades, false);
   const grassClumps = [];
-  let blades;
+  let patch;
   if (!level) {
-    for (let i = 0; i < 1500; i++) {
+    for (let i = 0; i < 5600; i++) {
       const x = cx + randLocal(-50, 50),
         z = cz + randLocal(-50, 50);
       if (abs(z - river(x)) < 21 || abs(roadDistance(x, z)) < randLocal(3.9, 5.6)) continue;
-      const h = randLocal(0.33, 0.9),
+      const h = randLocal(0.28, 0.94),
         light = randLocal(0.39, 0.91);
       place(
         grassClumps,
@@ -724,20 +850,24 @@ function loadTile(ix, iz, level) {
         new T.Color(light * 0.8, light, light * 0.81),
       );
     }
-    blades = batch(g, plane, meadow, grassClumps, false);
+    const mesh = batch(g, tuft, meadow, grassClumps, false);
+    if (mesh) {
+      mesh.computeBoundingSphere();
+      mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
+      mesh.instanceColor.setUsage(T.DynamicDrawUsage);
+      // Reuse the tree instance culling pass beyond the last visible blade.
+      patch = { mesh, list: grassClumps, radius: 84 };
+      g.userData.sprays ??= [];
+      g.userData.sprays.push(patch);
+    }
   }
   function clearGrass() {
-    if (!blades) return;
-    let n = 0;
-    for (const [matrix, color] of grassClumps) {
+    if (!patch) return;
+    patch.list = grassClumps.filter(([matrix]) => {
       const e = matrix.elements;
-      if (abs(craterAt(e[12], e[14])) > 0.015) continue;
-      blades.setMatrixAt(n, matrix);
-      blades.setColorAt(n++, color);
-    }
-    blades.count = n;
-    blades.instanceMatrix.needsUpdate = blades.instanceColor.needsUpdate = true;
-    blades.boundingSphere = null;
+      return abs(craterAt(e[12], e[14])) <= 0.015;
+    });
+    lastWoodX = Infinity;
   }
   if (impactTiles.has(tileKey(ix, iz))) clearGrass();
   scene.add(g);

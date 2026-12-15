@@ -8,8 +8,7 @@ const keys = new Set(),
 const cooldown = 1.65,
   radarScale = 197 / 200;
 let active = false,
-  dirty = true,
-  quality = 1;
+  dirty = true;
 let yaw,
   pitch,
   mode = 'loading',
@@ -187,7 +186,9 @@ function resize() {
   camera.aspect = innerWidth / innerHeight;
   updateLens();
   dirty = true;
-  renderer.setPixelRatio(min(devicePixelRatio, 1.45, 1800 / innerWidth) * quality);
+  renderer.setPixelRatio(
+    min(devicePixelRatio, renderer.capabilities.maxTextureSize / max(innerWidth, innerHeight)),
+  );
   renderer.setSize(innerWidth, innerHeight);
 }
 addEventListener('resize', resize);
@@ -675,10 +676,84 @@ function enemyAI(u, dt, i) {
 }
 const orb = new T.SphereGeometry(0.15, 8, 6),
   tracer = new T.MeshBasicMaterial({ color: 0xffec88 });
+// Independent visual noise keeps smoke variation out of the simulation RNG.
+// Two channels of periodic fractal noise let the opacity field roll over itself.
+const fxRandom = sequence(71, 612);
+function cloudNoise() {
+  const size = 256,
+    data = new Uint8Array(size * size * 4);
+  const curve = (t) => t * t * (3 - 2 * t);
+  for (let channel = 0; channel < 2; channel++) {
+    const field = new Float32Array(size * size);
+    for (let cells = 4; cells <= 128; cells *= 2) {
+      const values = Float32Array.from({ length: cells * cells }, () => fxRandom(-1, 1));
+      const get = (x, y) => values[(x % cells) + (y % cells) * cells];
+      const weight = 0.3 * (4 / cells) ** 0.68;
+      for (let y = 0; y < size; y++) {
+        const v = (y * cells) / size,
+          j = Math.floor(v),
+          ty = curve(v - j);
+        for (let x = 0; x < size; x++) {
+          const u = (x * cells) / size,
+            i = Math.floor(u),
+            tx = curve(u - i);
+          const a = (1 - tx) * get(i, j) + tx * get(i + 1, j);
+          const b = (1 - tx) * get(i, j + 1) + tx * get(i + 1, j + 1);
+          field[y * size + x] += weight * ((1 - ty) * a + ty * b);
+        }
+      }
+    }
+    for (let i = 0; i < field.length; i++) data[i * 4 + channel] = clamp((field[i] + 0.5) * 255, 0, 255);
+  }
+  const map = new T.DataTexture(data, size, size);
+  map.wrapS = map.wrapT = T.RepeatWrapping;
+  map.generateMipmaps = true;
+  map.minFilter = T.LinearMipmapLinearFilter;
+  map.magFilter = T.LinearFilter;
+  map.needsUpdate = true;
+  return map;
+}
+const cloudMap = cloudNoise();
+function billow(material, fire) {
+  const state = new T.Vector4(fxRandom(), fxRandom(), 0, 0);
+  material.customProgramCacheKey = () => (fire ? 'flame' : 'smoke');
+  material.onBeforeCompile = (s) => {
+    s.uniforms.state = { value: state };
+    s.fragmentShader =
+      'uniform vec4 state;\n' +
+      s.fragmentShader.replace(
+        '#include <map_fragment>',
+        `
+      vec2 p=vMapUv*2.-1.;
+      float age=state.z;
+      vec2 uv=state.xy+vMapUv*.68;
+      vec2 curl=texture2D(map,uv+age*vec2(.14,-.24)).rg-.5;
+      float v=texture2D(map,uv*1.73+curl*.26-age*vec2(.09,.32)).g;
+      float density=.87-length(p+curl*.35)+.65*curl.y+.63*(v-.5);
+      float falloff=1.-smoothstep(.75,1.,length(p));
+      ${
+        fire
+          ? `
+        float heat=smoothstep(-.03,1.,density-age*.24);
+        diffuseColor.rgb=mix(diffuseColor.rgb*vec3(1.9,.39,.05),vec3(6.8,3.2,.84),heat*heat);
+        diffuseColor.a*=falloff*smoothstep(.02,.45,density)*(.47+.53*heat);
+      `
+          : `
+        float sunlit=clamp(.64+.33*p.y+curl.x*.67+v*.51,.27,1.48);
+        diffuseColor.rgb*=sunlit;
+        diffuseColor.rgb+=vec3(.85,.32,.095)*state.w*(.5+density);
+        diffuseColor.a*=falloff*smoothstep(-.09,.63,density)*(.62+.38*v);
+      `
+      }
+    `,
+      );
+  };
+  return state;
+}
 function puff(p, color, size, maxAge, opacity = 1, fire = false) {
   const m = new T.Sprite(
     new T.SpriteMaterial({
-      map: soft,
+      map: cloudMap,
       color,
       depthWrite: false,
       transparent: true,
@@ -687,8 +762,14 @@ function puff(p, color, size, maxAge, opacity = 1, fire = false) {
   );
   m.position.copy(p);
   scene.add(m);
+  m.material.rotation = fxRandom(-pi, pi);
+  m.material.opacity = opacity;
+  m.scale.setScalar(0.45 * size);
   particles.push({
     m,
+    fire,
+    state: billow(m.material, fire),
+    spin: fxRandom(-1.3, 1.3),
     size,
     maxAge,
     opacity,
@@ -698,7 +779,7 @@ function puff(p, color, size, maxAge, opacity = 1, fire = false) {
 }
 function removeEffect(e) {
   scene.remove(e.m);
-  if (e.m.isSprite) e.m.material.dispose();
+  if (e.m.isSprite || e.ring) e.m.material.dispose();
 }
 const streakGeometry = new T.CylinderGeometry(0.018, 0.069, 1, 6).translate(0, 0.5, 0);
 const streakMaterial = new T.MeshBasicMaterial({
@@ -737,9 +818,15 @@ function shoot(u, target) {
 function explode(p, big) {
   boom(big ? 1.4 : 0.5);
   for (let i = 0; i < (big ? 18 : 6); i++) {
-    const pos = p.clone().add(new V(rand(-1, 1), rand(-0.3, 1), rand(-1, 1)));
-    puff(pos, 0xff761a, big ? 9 : 4, rand(0.17, 0.53), 1, true);
+    const azimuth = i * 2.4,
+      radius = Math.sqrt(rand()) * (big ? 2.16 : 1.12);
+    const pos = p.clone().add(new V(radius * cos(azimuth), rand(-0.36, 1.4), radius * sin(azimuth)));
+    puff(pos, 0xff761a, big ? 5.8 : 3.6, rand(0.17, 0.53), 1, true);
     puff(pos, 0x3a3934, big ? 6 : 3, rand(0.65, 2), 0.82);
+    for (const e of particles.slice(-2)) {
+      e.velocity.x += radius * cos(azimuth) * 1.83;
+      e.velocity.z += radius * sin(azimuth) * 1.83;
+    }
   }
 }
 // Arcade flight is integrated in short swept segments, with the nearest
@@ -784,7 +871,7 @@ function advanceRound(r, dt) {
       }
     }
     function below(t) {
-      return p.y + dir.y * t <= max(-0.55, ground(p.x + t * dir.x, p.z + t * dir.z));
+      return p.y + dir.y * t <= max(waterY, ground(p.x + t * dir.x, p.z + t * dir.z));
     }
     const land = below(d);
     if (land) {
@@ -848,10 +935,25 @@ function advanceVisuals(dt) {
       particles.splice(i, 1);
       continue;
     }
+    if (e.ring) {
+      e.m.scale.setScalar(0.28 + 5.4 * Math.sqrt(t));
+      e.m.material.opacity = 0.57 * (1 - t) ** 2;
+      continue;
+    }
     if (e.dust) e.velocity.multiplyScalar(Math.exp(-0.94 * dt));
     e.m.position.addScaledVector(e.velocity, dt);
-    e.m.scale.setScalar(e.size * (0.46 + t));
-    e.m.material.opacity = e.opacity * (1 - t) * (e.dust ? smooth(0, 0.085, t) : 1);
+    e.m.position.x += dt * t * (e.fire ? 0.24 : 1.23);
+    e.m.position.z += dt * t * 0.32 * sin(e.spin * 4 + e.age);
+    e.state.z = t;
+    e.state.w = min(
+      1,
+      (hitGlow.intensity * 0.017) / (1 + e.m.position.distanceToSquared(hitGlow.position)) +
+        (flash.intensity * 0.008) / (1 + e.m.position.distanceToSquared(flash.position)),
+    );
+    e.m.material.rotation += e.spin * dt * (1 - t);
+    const extent = e.size * (0.41 + (e.fire ? 0.74 : 1.31) * Math.sqrt(t));
+    e.m.scale.set(extent, extent * (e.dust ? 0.8 : e.fire ? 1.25 : 1.07), 1);
+    e.m.material.opacity = e.opacity * (1 - t * t) * (e.dust ? smooth(0, 0.095, t) : 1);
   }
 }
 function advanceShots(dt) {
@@ -1094,27 +1196,11 @@ function hud() {
   }
 }
 let last = performance.now();
-let slowFrames = 0,
-  quickFrames = 0;
-function adjustQuality(interval) {
-  if (!active || clock < 0.35 || mode !== 'play') return;
-  // Hysteresis avoids a permanent loss of detail after one long shader compilation.
-  slowFrames = interval > 0.065 ? slowFrames + 1 : 0;
-  quickFrames = interval < 0.024 ? quickFrames + 1 : 0;
-  if (slowFrames >= 4 && quality > 0.56) {
-    quality = max(0.56, quality * 0.8);
-  } else if (quickFrames >= 120 && quality < 1) {
-    quality = min(1, quality + 0.1);
-  } else return;
-  slowFrames = quickFrames = 0;
-  resize();
-}
 function loop(now) {
   requestAnimationFrame(loop);
   const interval = (now - last) / 1000,
     dt = clamp(interval, 0, 0.1);
   last = now;
-  adjustQuality(interval);
   if (mode === 'victory' || mode === 'defeat') {
     if (particles.length || debris.length || sparks.length || movingTrees.size || falling.size) {
       advanceVisuals(dt);
@@ -1122,7 +1208,7 @@ function loop(now) {
       advanceFences(dt);
       updateForest(camera.position);
       flash.intensity *= Math.exp(-24 * dt);
-      renderer.render(scene, camera);
+      renderFrame();
     }
     return;
   }
@@ -1153,7 +1239,7 @@ function loop(now) {
   advanceFences(dt);
   effects(dt);
   hud();
-  renderer.render(scene, camera);
+  renderFrame();
 }
 resources.then(() => {
   reset();

@@ -40,7 +40,7 @@ function terrainAxis(center, steps, marks, axis, level) {
   return [...points].sort((a, b) => a - b);
 }
 function excavate(p) {
-  if (onDeck(p.x, p.z) || terrainHeight(p.x, p.z) <= -0.55) return;
+  if (onDeck(p.x, p.z) || terrainHeight(p.x, p.z) <= waterY) return;
   // Coalesce repeated strikes at the same spot, including across tile seams.
   const old = impactTiles
     .get(tileKey(tileIndex(p.x), tileIndex(p.z)))
@@ -206,10 +206,20 @@ const sparks = [],
   sparkLimit = 460;
 function sparkLayer() {
   const mesh = new T.InstancedMesh(
-    new T.CylinderGeometry(0.95, 0.15, 1, 5),
+    new T.CylinderGeometry(0.95, 0.08, 1, 10),
     new T.MeshBasicMaterial({ transparent: true, blending: T.AdditiveBlending, depthWrite: false }),
     sparkLimit,
   );
+  mesh.material.defines = { USE_UV: '' };
+  mesh.material.onBeforeCompile = (s) => {
+    s.fragmentShader = s.fragmentShader.replace(
+      '#include <color_fragment>',
+      `
+       #include <color_fragment>
+       diffuseColor.rgb*=mix(vec3(1.8,1.38,1.01),vec3(.76,.21,.03),1.-vUv.y);
+       diffuseColor.a*=smoothstep(0.,.64,vUv.y);`,
+    );
+  };
   mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
   mesh.frustumCulled = false;
   mesh.count = 0;
@@ -239,13 +249,13 @@ function burstSparks(point, n, count, power) {
       v,
       age: 0,
       life: rand(0.39, 1.33),
-      size: rand(0.014, 0.035),
+      size: rand(0.006, 0.024),
       phase: rand(0, 6),
       bounce: 0,
     });
   }
   hitGlow.position.copy(point).addScaledVector(n, 0.51);
-  hitGlow.intensity = power * 8;
+  hitGlow.intensity = power * 11;
 }
 const sparkDummy = new T.Object3D(),
   sparkColor = new T.Color(),
@@ -283,7 +293,7 @@ function updateSparks(dt) {
     const light = (1 - t) ** 1.45 * (0.92 + 0.08 * sin(f.phase + f.age * 23));
     sparkColor.setRGB(3.2, 1.8 * (1 - t), 0.72 * (1 - t) ** 3).multiplyScalar(light);
     for (const layer of [sparkCores, sparkHalos]) {
-      const r = layer === sparkCores ? width : width * 3.1;
+      const r = layer === sparkCores ? width : width * 3.12;
       sparkDummy.scale.set(r, length, r);
       sparkDummy.updateMatrix();
       layer.setMatrixAt(k, sparkDummy.matrix);
@@ -298,7 +308,16 @@ function updateSparks(dt) {
   }
 }
 
-const chipGeometry = new T.IcosahedronGeometry(1, 0);
+const chipGeometry = new T.IcosahedronGeometry(1, 1);
+const chipPosition = chipGeometry.attributes.position;
+for (let i = 0; i < chipPosition.count; i++) {
+  const x = chipPosition.getX(i),
+    y = chipPosition.getY(i),
+    z = chipPosition.getZ(i);
+  const scale = 0.89 + 0.23 * sin(11 * x + 5 * y) * cos(8 * z - 2 * y);
+  chipPosition.setXYZ(i, x * scale, y * scale, z * scale);
+}
+chipGeometry.computeVertexNormals();
 function ejectChips(p, normal, count, material, energy) {
   const metal = material === 'metal';
   const colors = metal
@@ -307,7 +326,7 @@ function ejectChips(p, normal, count, material, energy) {
       ? [0x695f54, 0xaaa08b, 0x817b70, 0xcfc7b8]
       : [0x563c26, 0x825c38, 0x9d8158, 0x51402f];
   for (let i = 0; i < count; i++) {
-    const chip = fragment(p, colors[i % 4]);
+    const chip = fragment(p, colors[i % 4], metal);
     if (!chip) break;
     const size = rand(0.035, 0.14);
     chip.m.geometry = metal ? cube : chipGeometry;
@@ -318,7 +337,7 @@ function ejectChips(p, normal, count, material, energy) {
       .set(rand(-1, 1), rand(0.18, 1.45), rand(-1, 1))
       .addScaledVector(normal, rand(0.25, 1.1))
       .multiplyScalar(energy * rand(0.43, 1.1));
-    chip.m.castShadow = false;
+    chip.m.receiveShadow = true;
   }
 }
 function dustCloud(point, color, count, scale) {
@@ -347,6 +366,29 @@ function contactBurst(u, hit, speed, p) {
   }
   if (u === player || hit.other === player) ride += min(0.04, speed * 0.003);
 }
+const rippleBand = new T.RingGeometry(0.93, 1, 112).rotateX(-pi / 2);
+function riverSplash(p) {
+  for (let i = 0; i < 3; i++) {
+    const m = new T.Mesh(
+      rippleBand,
+      new T.MeshBasicMaterial({
+        transparent: true,
+        color: 0xe1faf7,
+        depthWrite: false,
+        opacity: 0.55,
+        side: T.DoubleSide,
+      }),
+    );
+    m.position.set(p.x, waterY + 0.024, p.z);
+    scene.add(m);
+    particles.push({ m, ring: true, age: 0, maxAge: 1.45 + i * 0.58 });
+  }
+  dustCloud(p, 0xc1e8ea, 12, 1.56);
+  for (const e of particles.slice(-12)) {
+    e.velocity.y *= 3;
+    e.maxAge *= 0.72;
+  }
+}
 function projectileBurst(p, dir, object, normal) {
   const kind = object?.kind;
   const n = normal || dir.clone().negate();
@@ -355,8 +397,8 @@ function projectileBurst(p, dir, object, normal) {
       burstSparks(p, upAxis, 36, 9);
       ejectChips(p, upAxis, 12, 'rock', 4);
       dustCloud(p, 0x96877b, 5, 1.45);
-    } else if (terrainHeight(p.x, p.z) <= -0.55) {
-      dustCloud(p, 0xc1e8ea, 9, 1.92);
+    } else if (terrainHeight(p.x, p.z) <= waterY) {
+      riverSplash(p);
     } else {
       excavate(p);
       ejectChips(p, upAxis, 32, 'dirt', 5.1);

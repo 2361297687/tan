@@ -186,6 +186,7 @@ function ruin(stage, roof) {
     const plank = box(g, wood, roll(-4, 4), last ? 1.12 : 1.52, roll(-3, 3), roll(1.5, 3.7), 0.14, 0.23);
     plank.rotation.set(0.12, roll(0, pi), roll(-0.12, 0.12));
   }
+  for (const m of g.children) if (m.userData.tint.getHex() === wood) m.material = timber;
   bake(g);
   return g;
 }
@@ -266,10 +267,22 @@ const slabMaterial = {
   slate: new T.MeshLambertMaterial({ color: 0x414445 }),
 };
 const fragmentMaterials = new Map();
-function fragment(pos, color) {
+function fragment(pos, color, metallic = false) {
   if (debris.length >= 100) return;
-  if (!fragmentMaterials.has(color)) fragmentMaterials.set(color, new T.MeshLambertMaterial({ color }));
-  const m = new T.Mesh(cube, fragmentMaterials.get(color));
+  const key = metallic ? color + 0x1000000 : color;
+  if (!fragmentMaterials.has(key)) {
+    fragmentMaterials.set(
+      key,
+      new T.MeshStandardMaterial({
+        color,
+        roughness: metallic ? 0.37 : 0.9,
+        metalness: metallic ? 0.74 : 0.01,
+        bumpMap: soil,
+        bumpScale: 0.018,
+      }),
+    );
+  }
+  const m = new T.Mesh(cube, fragmentMaterials.get(key));
   m.position.copy(pos);
   m.castShadow = true;
   scene.add(m);
@@ -349,12 +362,13 @@ function resetDestruction() {
 
 // A wreck keeps the original mesh hierarchy (including the collision surfaces).
 // Swap only this unit's materials so burnt paint and extinguished lights reset together.
-const burntMetal = new T.MeshPhongMaterial({
+const burntMetal = new T.MeshStandardMaterial({
   color: 0x786859,
   vertexColors: true,
   map: soil,
-  shininess: 5,
-  specular: 0x454140,
+  roughness: 0.86,
+  metalness: 0.36,
+  envMapIntensity: 0.49,
 });
 burntMetal.onBeforeCompile = (s) => {
   s.fragmentShader = s.fragmentShader.replace(

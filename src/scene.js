@@ -37,7 +37,7 @@ function texture(name, repeat = 1) {
   map.colorSpace = T.SRGBColorSpace;
   map.wrapS = map.wrapT = T.RepeatWrapping;
   map.repeat.set(repeat, repeat);
-  map.anisotropy = name === 'road.jpg' ? 2 : 1;
+  map.anisotropy = min(16, renderer.capabilities.getMaxAnisotropy());
   return map;
 }
 const skyMap = texture('alpine.jpg'),
@@ -61,26 +61,36 @@ const sky = new T.Mesh(
    vec2 uv=vec2(.5+atan(d.x,-d.z)/6.283185,(asin(d.y)*1.27+.323)/1.31);
    vec3 skyColor=texture2D(panorama,uv).rgb;
    // Sunlit haze over the distant pass.
-   float h=max(dot(d,normalize(vec3(-.52,.255,-1.))),0.);
+   float h=max(dot(d,normalize(vec3(-46.,31.,-87.))),0.);
    vec3 sunTint=vec3(1.,.75,.45);
    vec3 air=mix(vec3(.57,.67,.8),vec3(1.,.82,.55),pow(h,10.));
    skyColor=mix(skyColor*vec3(.77,.91,1.08),air,.47*exp(-max(d.y,0.)*10.));
-   skyColor+=sunTint*(.33*pow(h,12.)+.7*pow(h,90.)+1.5*pow(h,1100.));
+   skyColor+=sunTint*(.33*pow(h,12.)+.7*pow(h,90.)+2.*pow(h,1100.)+9.*smoothstep(.99996,.99999,h));
+   skyColor=mix(vec3(.112,.097,.069),skyColor,smoothstep(-.23,-.055,d.y));
    gl_FragColor=vec4(skyColor,1.);
  #include <colorspace_fragment>
  }`,
   }),
 );
+// Convolve the same sky that is visible in the valley for rough reflections.
+resources.then(() => {
+  if (!renderer.capabilities.isWebGL2 || !renderer.extensions.has('EXT_color_buffer_float')) return;
+  const generator = new T.PMREMGenerator(renderer),
+    dome = new T.Scene();
+  dome.add(sky.clone());
+  scene.environment = generator.fromScene(dome, 0, 0.1, 550).texture;
+  generator.dispose();
+});
 sky.renderOrder = 10;
 scene.add(sky);
 const sun = new T.DirectionalLight(0xffe0a7, 4.65);
 sun.castShadow = true;
 Object.assign(sun.shadow.camera, { left: -37, right: 37, top: 37, bottom: -37, near: 1, far: 230 });
-const shadowSize = 1536;
+const shadowSize = min(4096, renderer.capabilities.maxTextureSize);
 sun.shadow.mapSize.set(shadowSize, shadowSize);
-const lightOffset = new V(-46, 49, -87);
-sun.shadow.bias = -0.00012;
-sun.shadow.normalBias = 0.03;
+const lightOffset = new V(-46, 31, -87);
+sun.shadow.bias = -0.000055;
+sun.shadow.normalBias = 0.016;
 const sunForward = lightOffset.clone().normalize(),
   sunRight = new V(0, 1, 0).cross(sunForward).normalize(),
   sunUp = sunForward.clone().cross(sunRight);
@@ -127,7 +137,12 @@ earth.onBeforeCompile = (shader) => {
      float grooves=smoothstep(-.1,.55,sin(along*26.+across*3.));
      float road=smoothstep(.10,.78,vColor.r+1.8*(dirtColor.g-turf.g)-.22);
      vec3 meadow=turf*mix(vec3(.31,.54,.48),vec3(.86,.88,.56),smoothstep(.085,.29,broad.g));
+     vec3 aggregate=texture2D(dirt,world*1.47).rgb;
+     vec2 flakes=texture2D(relief,world*1.1).rg-.5;
      vec3 gravel=mix(dirtColor,pebbles,.74)*(.52+broad.r*.98);
+     gravel*=.71+aggregate.r*.94+flakes.x*.62;
+     gritNormal.xy+=flakes*.61;
+     meadow*=.83+.81*texture2D(map,world*.59).g;
      gravel*=1.-rut*(.27+.24*grooves);
      gravel=mix(gravel,meadow,.58*smoothstep(.15,.38,turf.g)*(1.-smoothstep(.15,.95,across)));
      float scorched=smoothstep(.005,.12,abs(vCut)+.018*(pebbles.r-.32));
@@ -161,12 +176,30 @@ const metal = new T.MeshPhongMaterial({ vertexColors: true, shininess: 15, specu
   paint = new T.MeshPhongMaterial({ map: armor, vertexColors: true, shininess: 13, specular: 0x25251e }),
   stone = new T.MeshLambertMaterial({ map: soil, vertexColors: true });
 const cube = new T.BoxGeometry();
-const plaster = new T.MeshLambertMaterial({ map: soil, vertexColors: true });
-// Use the local wall and roof planes so the shingles follow each house's pitch.
-plaster.onBeforeCompile = (shader) => {
+const pane = new T.MeshStandardMaterial({
+  vertexColors: true,
+  metalness: 0.52,
+  roughness: 0.14,
+  envMapIntensity: 1.46,
+});
+const timber = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, map: soil });
+timber.onBeforeCompile = (shader) => {
   shader.fragmentShader = shader.fragmentShader.replace(
     '#include <map_fragment>',
     `
+    vec2 grainUV=vMapUv*vec2(1.27,.13);
+    float knots=texture2D(map,grainUV*.51).r;
+    float fibre=texture2D(map,grainUV+knots*.012).g;
+    diffuseColor.rgb*=.54+fibre*1.54+knots*.56;`,
+  );
+};
+const plaster = new T.MeshStandardMaterial({ map: soil, vertexColors: true, roughness: 0.91 });
+// Use the local wall and roof planes so the shingles follow each house's pitch.
+plaster.onBeforeCompile = (shader) => {
+  shader.fragmentShader = shader.fragmentShader
+    .replace(
+      '#include <map_fragment>',
+      `
     vec3 mottling=texture2D(map,vMapUv).rgb;
     vec2 tileUV=vMapUv*vec2(17.,20.);
     tileUV.x+=mod(floor(tileUV.y),2.)*.5;
@@ -175,10 +208,19 @@ plaster.onBeforeCompile = (shader) => {
     float joint=smoothstep(.0,.08+aa.x,tile.x)*smoothstep(.0,.15+aa.y,tile.y);
     float variation=fract(sin(dot(floor(tileUV),vec2(24.2,7.1)))*347.1);
     vec3 terracotta=vec3(.58+.16*variation+.17*tile.y)*(.47+.53*joint);
-    vec3 stucco=vec3(.67,.61,.48)*(.77+.63*mottling.r);
+    vec3 stucco=vec3(.67,.61,.48)*(.65+.82*mottling.r);
+    float discolour=texture2D(map,vMapUv*vec2(2.8,.47)).g;
+    stucco*=.79+.76*discolour;
+    terracotta*=.77+.98*mottling.g;
     diffuseColor.rgb*=mix(terracotta,stucco,step(.85,vColor.r));
   `,
-  );
+    )
+    .replace(
+      '#include <normal_fragment_maps>',
+      `
+    float tilt=(1.-step(.85,vColor.r))*(.17*sin(tile.x*6.283)+.38*(1.-joint));
+    normal=normalize(normal+mat3(viewMatrix)*vec3(tilt+.17*(mottling.r-.27),.22*(mottling.g-.23),0.));`,
+    );
 };
 function part(parent, geo, c, x, y, z, mat = metal) {
   const m = new T.Mesh(geo, mat);
@@ -192,11 +234,34 @@ function box(g, c, x, y, z, w, h, d, mat) {
   m.scale.set(w, h, d);
   return m;
 }
-function cyl(g, c, x, y, z, r, h, axis = 'y', mat, n = 16) {
+function cyl(g, c, x, y, z, r, h, axis = 'y', mat, n = r > 0.12 ? 40 : 16) {
   const m = part(g, new T.CylinderGeometry(r, r, h, n), c, x, y, z, mat);
   if (axis === 'z') m.rotation.x = pi / 2;
   if (axis === 'x') m.rotation.z = pi / 2;
   return m;
+}
+// The inset grid is projected onto a rounded box in metres. Transform its
+// normals back to unit-box space before applying the part's own scale.
+const insetGrid = new T.BoxGeometry(1, 1, 1, 3, 3, 3).toNonIndexed();
+function castPanel(scale) {
+  const geo = insetGrid.clone(),
+    { position, normal } = geo.attributes;
+  const radius = min(0.032, 0.24 * min(scale.x, scale.y, scale.z));
+  const core = scale.clone().multiplyScalar(0.5).addScalar(-radius);
+  const q = new V(),
+    n = new V();
+  for (let i = 0; i < position.count; i++) {
+    q.fromBufferAttribute(position, i);
+    for (const axis of ['x', 'y', 'z']) {
+      n[axis] = abs(q[axis]) > 0.4 ? Math.sign(q[axis]) : 0;
+      q[axis] = Math.sign(q[axis]) * core[axis];
+    }
+    q.addScaledVector(n.normalize(), radius).divide(scale);
+    n.multiply(scale).normalize();
+    position.setXYZ(i, q.x, q.y, q.z);
+    normal.setXYZ(i, n.x, n.y, n.z);
+  }
+  return geo;
 }
 // Bake fixed subassemblies into one draw per surface, with world-scale UVs.
 function bake(g, vehicle = false) {
@@ -204,7 +269,17 @@ function bake(g, vehicle = false) {
   g.children.slice().forEach((m) => {
     if (!m.isMesh || !m.userData.tint) return;
     m.updateMatrix();
-    const geo = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+    const rounded =
+      vehicle &&
+      m.geometry === cube &&
+      min(m.scale.x, m.scale.y, m.scale.z) > 0.046 &&
+      max(m.scale.x, m.scale.y, m.scale.z) > 0.38 &&
+      !g.userData.phase;
+    const geo = rounded
+      ? castPanel(m.scale)
+      : m.geometry.index
+        ? m.geometry.toNonIndexed()
+        : m.geometry.clone();
     geo.applyMatrix4(m.matrix);
     const { position: p, normal: n } = geo.attributes;
     if (!batches.has(m.material))
@@ -222,7 +297,7 @@ function bake(g, vehicle = false) {
           continue;
         }
         local.fromBufferAttribute(p, i).applyMatrix4(inverse).multiply(m.scale);
-        const side = Math.floor(i / 12);
+        const side = Math.floor(i / (p.count / 3));
         const a = side === 0 ? 'z' : 'x',
           c = side === 1 ? 'z' : 'y';
         b.border.push(half[a] - local[a], half[a] + local[a], half[c] - local[c], half[c] + local[c]);
@@ -281,6 +356,23 @@ function chalet(detail, roof) {
     box(g, wood, s * 5.14, 4.28, 0, 0.54, 0.17, 3.14);
     box(g, wood, s * 5.09, 5.92, 0, 0.18, 2.64, 0.14);
     box(g, roof, 0, 6.35, s * 2, 11.6, 0.32, 4.85, plaster).rotation.x = s * 0.54;
+    // Overlapping tile lips, fascia blocks and segmented gutter brackets.
+    for (let j = 0; j < 17; j++) {
+      const u = j * 0.282 - 2.24;
+      box(
+        g,
+        roof,
+        0,
+        6.35 - u * sin(0.54) + 0.142,
+        s * (2 + u * cos(0.54) + 0.085),
+        11.61,
+        0.039,
+        0.086,
+        plaster,
+      ).rotation.x = s * 0.54;
+    }
+    for (let j = -5; j <= 5; j++)
+      part(g, new T.TorusGeometry(0.113, 0.016, 6, 14), 0x433c32, j, 5.15, s * 4.22).rotation.y = pi / 2;
     box(g, wood, 0, 5.08, s * 4.11, 11.84, 0.18, 0.18);
     cyl(g, 0x58473b, 0, 5.15, s * 4.22, 0.104, 11.72, 'x', metal, 8);
     cyl(g, 0x58473b, 4.8 * s, 2.53, s * 3.72, 0.08, 5.17, 'y', metal, 8);
@@ -294,9 +386,25 @@ function chalet(detail, roof) {
         for (const k of [-1, 1])
           for (const h of [-0.44, 0.44])
             box(g, 0x302820, i + k * 0.67, y + h, s * 3.607, 0.26, 0.065, 0.06);
+        for (const k of [-1, 1]) {
+          for (let j = -3; j <= 3; j++)
+            box(
+              g,
+              0x6e5138,
+              i + 0.67 * k,
+              y + 0.17 * j,
+              s * 3.592,
+              0.26,
+              0.097,
+              0.043,
+              timber,
+            ).rotation.x = s * 0.26;
+          box(g, wall, i + 0.428 * k, y, s * 3.67, 0.049, 1.21, 0.053);
+          box(g, wall, i, y + 0.57 * k, s * 3.67, 0.86, 0.045, 0.05);
+        }
         box(g, wood, i, y - 0.68, s * 3.63, 1.32, 0.105, 0.28);
         box(g, wood, i, y, s * 3.55, 1.05, 1.35, 0.13);
-        box(g, 0x283139, i, y, s * 3.63, 0.84, 1.14, 0.06);
+        box(g, 0x283139, i, y, s * 3.63, 0.84, 1.14, 0.06, pane);
         box(g, wall, i, y, s * 3.69, 0.05, 1.14, 0.05);
         box(g, wall, i, y, s * 3.69, 0.84, 0.05, 0.05);
       }
@@ -307,11 +415,12 @@ function chalet(detail, roof) {
     for (let k of [1.15, 3.43]) box(g, 0x78543b, s * 5.115, k, 0, 0.08, 0.18, 2.61);
     for (let k of [-1, 1]) {
       box(g, wood, s * 5.05, 3, k * 2.5, 0.13, 1.6, 1.07);
-      box(g, 0x243843, s * 5.125, 3, k * 2.5, 0.06, 1.33, 0.84);
+      box(g, 0x243843, s * 5.125, 3, k * 2.5, 0.06, 1.33, 0.84, pane);
       box(g, wall, s * 5.17, 3, k * 2.5, 0.05, 0.05, 0.84);
     }
   }
-  cyl(g, wood, 0, 7.72, 0, 0.17, 11.85, 'x', metal, 10);
+  for (let i = -14; i <= 14; i++) cyl(g, roof, i * 0.405, 7.72, 0, 0.184, 0.389, 'x', plaster, 18);
+  for (const m of g.children) if (m.userData.tint.getHex() === wood) m.material = timber;
   box(g, 0x8a7462, 3, 7, 0.7, 0.9, 3, 0.86, stone);
   box(g, wood, 3, 8.55, 0.7, 1.07, 0.18, 1.05);
   for (const k of [-1, 1]) {
@@ -329,33 +438,6 @@ function place(list, x, y, z, w, h, angle, color) {
   dummy.updateMatrix();
   list.push([dummy.matrix.clone(), color]);
 }
-const plane = new T.PlaneGeometry(1, 1).translate(0, 0.5, 0);
-const meadow = new T.MeshLambertMaterial({
-  map: texture('meadow.png'),
-  alphaTest: 0.42,
-  side: T.DoubleSide,
-});
-meadow.onBeforeCompile = (s) => {
-  s.vertexShader = s.vertexShader
-    .replace('#include <beginnormal_vertex>', 'vec3 objectNormal=vec3(0.,1.,0.);')
-    .replace(
-      '#include <project_vertex>',
-      `
-    #include <project_vertex>
-    vec3 base=(modelViewMatrix*instanceMatrix)[3].xyz;
-    float shrink=smoothstep(36.,66.,length(base));
-    mvPosition.xyz=mix(mvPosition.xyz,base,shrink);
-    gl_Position=projectionMatrix*mvPosition;
-  `,
-    );
-  s.fragmentShader = s.fragmentShader.replace(
-    '#include <normal_fragment_begin>',
-    `
-    #include <normal_fragment_begin>
-    normal*=faceDirection;
-  `,
-  );
-};
 // Chamfered plates built from horizontal contours.
 function plate(g, color, rows, z) {
   const path = rows.map(([y, w, d, c]) => [
@@ -403,14 +485,20 @@ const soft = radial();
 // Tank surfaces use local coordinates so scratches and dried mud stay attached
 // as each part rotates. The same shader preserves the damage tint on each zone.
 function vehicleFinish(mesh, id) {
-  const m = mesh.material;
+  const m = (mesh.material = new T.MeshStandardMaterial({
+    vertexColors: true,
+    map: mesh.material.map,
+    roughness: 0.68,
+    metalness: 0.32,
+    envMapIntensity: 0.72,
+  }));
   const belt = mesh.parent.userData.phase;
   const dents = (mesh.userData.dents = Array.from({ length: 3 }, () => new T.Vector4(0, 0, 0, 0)));
   m.customProgramCacheKey = () => (belt ? 'worn-belt' : 'worn-vehicle');
-  m.specular.setHex(0x484942);
-  m.shininess = 24;
+
   m.onBeforeCompile = (shader) => {
     shader.uniforms.dents = { value: dents };
+    shader.uniforms.hammer = { value: grit };
     shader.uniforms.dustMap = { value: soil };
     shader.uniforms.baseHeight = { value: id === 'turret' ? 1.72 : id === 'gun' ? 2.2 : 0 };
     const vary = 'varying vec4 vBorder; varying vec3 vSurface, vLocal;\n';
@@ -443,7 +531,7 @@ function vehicleFinish(mesh, id) {
     }
     shader.fragmentShader =
       vary +
-      'uniform sampler2D dustMap; uniform float baseHeight; uniform vec4 dents[3];\n' +
+      'uniform sampler2D dustMap, hammer; uniform float baseHeight; uniform vec4 dents[3];\n' +
       shader.fragmentShader
         .replace(
           '#include <color_fragment>',
@@ -455,15 +543,22 @@ function vehicleFinish(mesh, id) {
         float mud=1.-smoothstep(.03,1.48,height+.28-streak*1.35);
         vec2 borders=min(vBorder.xz,vBorder.yw);
         float chip=1.-smoothstep(.001,.019,min(borders.x,borders.y));
-        float wear=chip*clamp(grit.r*2.-.21,0.,1.);
+        vec2 pits=texture2D(hammer,vSurface.xy*1.21).rg-.5;
+        float rub=texture2D(hammer,vSurface.xy*vec2(.18,3.4)).g;
+        float wear=chip*smoothstep(.04,.48,grit.r+pits.g);
+        wear=max(wear,.6*smoothstep(.68,.79,rub+pits.x*.32));
+        float rust=smoothstep(.36,.6,streak+pits.y)*smoothstep(.15,.51,grit.r);
+        float alloy=smoothstep(.115,.23,vColor.r)*(1.-step(.84,vColor.r));
         vec3 finish=diffuseColor.rgb*(.69+grit.g*.85+streak*.45);
         #ifdef USE_MAP
          finish=mix(finish,vec3(.105,.124,.079)*diffuse,.24);
         #endif
         float lamp=step(.90,vColor.r)*step(.68,vColor.g)*(1.-step(.72,vColor.b));
         float tail=step(.68,vColor.r)*(1.-step(.04,vColor.g));
-        diffuseColor.rgb=mix(finish,vec3(.32,.29,.23)*diffuse,wear*.52);
-        diffuseColor.rgb=mix(diffuseColor.rgb,grit*vec3(.51,.43,.37)*diffuse,mud*.43);
+        diffuseColor.rgb=mix(finish,vec3(.32,.29,.23)*diffuse,wear*.81);
+        diffuseColor.rgb=mix(diffuseColor.rgb,grit*vec3(.51,.43,.37)*diffuse,mud*.36);
+        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.14,.061,.022),rust*.45);
+        diffuseColor.rgb*=.93+.32*rub;
         for(int i=0;i<3;i++){
           if(dents[i].w>0.){
             vec3 delta=vLocal-dents[i].xyz;
@@ -477,6 +572,20 @@ function vehicleFinish(mesh, id) {
       `,
         )
         .replace(
+          '#include <roughnessmap_fragment>',
+          `float roughnessFactor=clamp(.73-.23*alloy-.4*wear+.18*mud+.34*pits.x,.24,.98);`,
+        )
+        .replace(
+          '#include <metalnessmap_fragment>',
+          `float metalnessFactor=clamp(.21+.28*alloy+.54*wear-.24*mud-.21*rust,.03,.92);`,
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `
+          vec3 grainDir=mat3(viewMatrix)*vec3(pits.x,pits.y,.5-rub);
+          normal=normalize(normal+grainDir*(.17+.25*mud+.18*wear));`,
+        )
+        .replace(
           '#include <opaque_fragment>',
           `
         float rim=pow(1.-max(0.,dot(normal,normalize(vViewPosition))),3.);
@@ -485,7 +594,7 @@ function vehicleFinish(mesh, id) {
         outgoingLight*=1.-seam;
         outgoingLight*=.56+.44*occlusion;
         outgoingLight+=vec3(.64,.81,1.)*(.038*rim+.007)*occlusion;
-        outgoingLight+=vec3(.95,.86,.67)*wear*.046+vec3(.72,.022,.002)*tail+vec3(.68,.57,.33)*lamp;
+        outgoingLight+=vec3(.95,.86,.67)*wear*.046+vec3(2.4,.035,.004)*tail+vec3(4.6,3.8,2.2)*lamp;
         #include <opaque_fragment>
       `,
         );
@@ -515,29 +624,37 @@ function vehicleTrim(body, turret, enemy) {
     for (let i = -4; i <= 4; i++) {
       const z = i * 0.69;
       box(frame, steel, s * 2.04, 1.45, z, 0.04, 0.05, 0.28);
-      if (!enemy)
-        for (const k of [-1, 1])
-          cyl(frame, steel, s * 2.033, 1.06, z + k * 0.22, 0.036, 0.025, 'x', metal, 6);
+      for (const k of [-1, 1])
+        cyl(frame, steel, s * 2.033, 1.06, z + k * 0.22, 0.036, 0.025, 'x', metal, 6);
     }
     for (let i = -3; i <= 3; i++) {
       const y = abs(i) === 3 ? 0.82 : 0.62;
       cyl(frame, khaki, s * 2.074, y, i * 0.9, 0.134, 0.08, 'x', metal, 10);
-      if (!enemy)
-        for (let j = 0; j < 7; j++) {
-          const a = (2 * pi * j) / 7;
-          cyl(
-            frame,
-            steel,
-            s * 2.065,
-            y + 0.264 * sin(a),
-            i * 0.9 + 0.264 * cos(a),
-            0.032,
-            0.028,
-            'x',
-            metal,
-            6,
-          );
-        }
+      // Concentric lips catch the light around the recessed hub.
+      for (const [r, tube, x, tint] of [
+        [0.412, 0.022, 1.965, black],
+        [0.347, 0.025, 2.011, khaki],
+        [0.206, 0.014, 2.05, steel],
+        [0.117, 0.012, 2.111, steel],
+      ]) {
+        part(frame, new T.TorusGeometry(r, tube, 6, 40), tint, s * x, y, i * 0.9).rotation.y = pi / 2;
+      }
+      cyl(frame, black, s * 2.116, y, i * 0.9, 0.076, 0.026, 'x', metal, 12);
+      for (let j = 0; j < 7; j++) {
+        const a = (2 * pi * j) / 7;
+        cyl(
+          frame,
+          steel,
+          s * 2.021,
+          y + 0.264 * sin(a),
+          i * 0.9 + 0.264 * cos(a),
+          0.032,
+          0.028,
+          'x',
+          metal,
+          6,
+        );
+      }
     }
     for (let end of [-1, 1]) {
       const z = end * 3.38;
@@ -558,6 +675,54 @@ function vehicleTrim(body, turret, enemy) {
       cyl(top, steel, s * 0.64 + k * 0.52, 0.77, 2.027, 0.028, 0.036, 'z', metal, 6);
       box(top, black, s * 0.63 + k * 0.37, 0.894, 1.985, 0.19, 0.084, 0.088);
       cyl(top, steel, s * 0.63 + k * 0.37, 0.91, 2.044, 0.041, 0.146, 'x', metal, 8);
+    }
+    // Rubber gaskets, red lens ribs and the folds in the tied canvas.
+    for (let j = -3; j <= 3; j++)
+      box(frame, 0x8b241b, 1.57 * s + j * 0.041, 1.48, 3.504, 0.009, 0.104, 0.014);
+    part(frame, new T.TorusGeometry(0.107, 0.013, 8, 32), black, 1.5 * s, 1.54, -3.525);
+    for (let j = -2; j <= 2; j++)
+      box(frame, steel, 1.5 * s + j * 0.048, 1.54, -3.535, 0.009, 0.196, 0.011);
+    for (let j = 0; j < 4; j++)
+      part(
+        top,
+        new T.TorusGeometry(0.043 + j * 0.034, 0.009, 6, 32),
+        0x51442d,
+        s * 1.214,
+        1.042,
+        1.69,
+      ).rotation.y = pi / 2;
+    for (let j = 0; j < 7; j++) {
+      const ring = part(
+        top,
+        new T.TorusGeometry(0.163, 0.009, 6, 28),
+        0x796949,
+        s * (0.17 + j * 0.151),
+        1.042,
+        1.69,
+      );
+      ring.rotation.set(0, pi / 2 + 0.085 * sin(j * 3.8), 0.04);
+    }
+    for (let j = 0; j < 12; j++) {
+      const theta = (j * pi) / 6;
+      cyl(
+        top,
+        steel,
+        s * 0.61 + 0.367 * cos(theta),
+        1.169,
+        0.07 + 0.367 * sin(theta),
+        0.024,
+        0.022,
+        'y',
+        metal,
+        6,
+      );
+    }
+    for (let j = -1; j <= 1; j++) {
+      for (const dy of [0.36, 0.715]) {
+        box(top, black, s * 1.691, dy, j * 0.65, 0.04, 0.044, 0.48);
+        for (const k of [-1, 1])
+          cyl(top, steel, s * 1.721, dy, j * 0.65 + k * 0.2, 0.024, 0.03, 'x', metal, 6);
+      }
     }
     // Engine deck slats and protective bars.
     for (const k of [0.1, 0.55, 1.0]) box(frame, khaki, k * s, 1.72, 2.16, 0.037, 0.048, 1.31);
@@ -588,7 +753,7 @@ function vehicleTrim(body, turret, enemy) {
       box(top, steel, x * s, 0.8, 2.105, 0.07, 0.035, 0.025);
     }
     // Rolled canvas, held by fabric straps.
-    cyl(top, 0x736444, s * 0.63, 1.042, 1.69, 0.166, 1.16, 'x', metal, 14);
+    cyl(top, 0x736444, s * 0.63, 1.042, 1.69, 0.166, 1.16, 'x', metal, 36);
     for (const k of [0.25, 0.99]) {
       cyl(top, black, s * k, 1.042, 1.69, 0.179, 0.083, 'x');
       box(top, steel, s * k, 1.165, 1.814, 0.086, 0.059, 0.057);
@@ -634,7 +799,6 @@ function vehicleTrim(body, turret, enemy) {
   for (const g of [frame, top]) {
     bake(g, true);
     for (const m of g.children) {
-      m.material = m.material.clone();
       vehicleFinish(m, g === top ? 'turret' : 'hull');
     }
   }
@@ -826,7 +990,6 @@ function tank(enemy) {
     if (node.belt) meshes.push(...node.belt.children);
     for (const mesh of meshes) {
       mesh.userData.module = id;
-      mesh.material = mesh.material.clone();
       vehicleFinish(mesh, id);
       surfaces.push(mesh);
     }
