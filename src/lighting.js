@@ -143,11 +143,11 @@ function createFilmPass() {
   const riverView = new T.Frustum(),
     projection = new T.Matrix4();
   function reflectRiver(view) {
-    if (campaign) {
+    if (chapter === 1) {
       riverMap.value = null;
       return;
     }
-    if (!riverSections.length) {
+    if (!campaign && !riverSections.length) {
       for (let x = -extent; x < extent; x += 25) {
         const z = river(x + 12.5);
         riverSections.push(
@@ -160,7 +160,7 @@ function createFilmPass() {
     );
     if (
       camera.position.y <= waterY ||
-      !riverSections.some(
+      !(chapter === 2 ? lakeSections : riverSections).some(
         (box) => box.distanceToPoint(camera.position) < 245 && riverView.intersectsBox(box),
       )
     ) {

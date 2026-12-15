@@ -30,6 +30,11 @@ def check_loading(page):
     page.wait_for_function("Array.from($('story').querySelectorAll('img')).every(img => img.naturalWidth)")
     story = {"assets/redpeak.webp", *(f"assets/guard{i}.webp" for i in (3, 4, 5))}
     assert requests == home | story, requests
+    page.click("#chapter2")
+    page.wait_for_function("$('chapterImage').complete && $('chapterImage').naturalWidth")
+    story.add("assets/glacier.webp")
+    assert requests == home | story, requests
+    assert page.evaluate("typeof iceStarts === 'undefined' && typeof THREE === 'undefined'")
     page.click("#customTab")
     page.wait_for_function("Array.from(document.images).every(img => img.naturalWidth)")
     custom = {"assets/valley.webp", "assets/spawn.png", *(f"assets/model{i}.webp" for i in range(3))}
@@ -39,6 +44,7 @@ def check_loading(page):
     page.wait_for_function("typeof reliefMap !== 'undefined' && !!reliefMap", timeout=60000)
     assert {"assets/three.min.js", "assets/armor.jpg", "world.js", "scene.js"} <= requests
     assert page.evaluate("!campaign && !summit && !chapterFleet && reserve.length === deployment.count")
+    assert "glacier.js" not in requests
 
 
 def check_preview(page, export):

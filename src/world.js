@@ -13,12 +13,14 @@ const crossing = (x) => clamp(Math.round(x / 360), -2, 2) * 360;
 const roadBend = (z) => smooth(63, 131, abs(z)) * (16 * sin(z * 0.026) + 7 * sin(z * 0.049));
 const sideBend = (x) => 16 * sin(x * 0.018) + 9 * cos(x * 0.032);
 function roadDistance(x, z) {
+  if (chapter === 2) return iceRoad(x, z);
   if (campaign) return ringRoad(x, z);
   const dx = abs(x - roadBend(z) - crossing(x - roadBend(z)));
   const dz = abs(z - sideBend(x) - 150 - 300 * Math.round((z - sideBend(x) - 150) / 300));
   return dx < dz ? -dx : dz;
 }
 function terrainHeight(x, z) {
+  if (chapter === 2) return glacierHeight(x, z);
   if (campaign) return plainHeight(x, z);
   const bank = abs(z - river(x));
   // A shallow channel and a rounded bank meet the dry plain at y=1.5.
@@ -54,6 +56,7 @@ function wadingFactor(depth) {
   return 1 - 0.57 * smooth(0, channelDepth, depth);
 }
 function forestDensity(x, z) {
+  if (chapter === 2) return glacierForest(x, z);
   if (campaign) {
     const r = hypot(x, z);
     const grove = 0.22 + 0.23 * sin(x * 0.034 + z * 0.026) + 0.28 * cos(z * 0.047 - x * 0.014);
@@ -148,7 +151,7 @@ function treesIn(ix, iz) {
       }
     if (trees.some((t) => hypot(t.x - x, t.z - z) < 2.3)) return;
     if (
-      campaign &&
+      chapter === 1 &&
       (hypot(x, z) < 149 ||
         (abs(x) < 27 && z > 146 && z < 380) ||
         chapterStarts.some(([sx, sz]) => hypot(sx - x, sz - z) < 10))
@@ -683,7 +686,8 @@ const shadePlane = new T.PlaneGeometry(1, 1).rotateX(-pi / 2);
 
 // Add a short skirt to hide seams between adjacent terrain resolutions.
 function terrainMesh(cx, cz, level) {
-  const steps = [50, 25, 10][level],
+  const cliff = chapter === 2 && abs(cx) <= 200 && cz <= -100 && cz >= -300;
+  const steps = cliff ? (level === 0 ? 100 : 50) : [50, 25, 10][level],
     marks = impactTiles.get(tileKey(tileIndex(cx), tileIndex(cz))),
     xs = terrainAxis(cx, steps, marks, 'x', level),
     zs = terrainAxis(cz, steps, marks, 'z', level),
@@ -700,7 +704,7 @@ function terrainMesh(cx, cz, level) {
         z = zs[j],
         cut = marks ? craterAt(x, z, marks) : 0;
       // The permanent summit replaces the inner terrain grid.
-      const y = (campaign && hypot(x, z) < peakLimit ? 5 : terrainHeight(x, z)) + cut,
+      const y = (chapter === 1 && hypot(x, z) < peakLimit ? 5 : terrainHeight(x, z)) + cut,
         road = roadDistance(x, z);
       cuts.push(cut);
       coords.push(x, y, z);
@@ -841,7 +845,11 @@ function loadTile(ix, iz, level) {
   const bindings = [...treesIn(ix, iz)];
   g.userData.sprays = [];
   g.add(land);
-  if (!campaign && abs(cz) <= 100) {
+  if (
+    (!campaign && abs(cz) <= 100) ||
+    (chapter === 2 &&
+      iceLakes.some(([x, z, w, l]) => abs(cx - x) < 50 + w * 1.6 && abs(cz - z) < 50 + l * 1.6))
+  ) {
     const surface = new T.Mesh(waterPlane, water);
     surface.position.set(cx, waterY, cz);
     surface.receiveShadow = true;
@@ -864,7 +872,8 @@ function loadTile(ix, iz, level) {
         }
       }
   const shades = [],
-    stones = [];
+    stones = [],
+    ice = [];
   const shore = !campaign && shoreStones.get(tileKey(ix, iz));
   let shoreBatches = null;
   if (shore) {
@@ -877,7 +886,7 @@ function loadTile(ix, iz, level) {
     const { x, z, r, kind } = o,
       y = terrainHeight(x, z);
     if (kind === 'rock') {
-      stones.push([o.matrix]);
+      (o.ice ? ice : stones).push([o.matrix]);
     } else {
       const root = group(g, x, y - 0.84, z);
       root.rotation.y = o.angle;
@@ -899,6 +908,7 @@ function loadTile(ix, iz, level) {
     }
   }
   batch(g, rocks[level === 2 ? 1 : 0], rockMat, stones, !level);
+  if (ice.length) batch(g, rocks[level === 2 ? 1 : 0], iceMaterial, ice, !level);
   renderForest(g, ix, iz, level, shades);
   batch(g, shadePlane, shadeMat, shades, false);
   const cells = [];
@@ -954,6 +964,7 @@ function loadTile(ix, iz, level) {
 const grassCellSize = 20,
   clumpsPerCell = 224;
 function growGrass(x, z) {
+  if (chapter === 2) return [];
   const roll = sequence(x, z),
     list = [];
   for (let i = 0; i < clumpsPerCell; i++) {
@@ -1152,6 +1163,17 @@ function streamWorld(p, dt) {
         wanted.add(key);
         if (tiles.get(key)?.level !== level) queue.push({ key, x, z, level, d });
       }
+    // Keep the platform under its landmarks when it lies just beyond the streamed area.
+    if (chapter === 2 && hypot(p.x, p.z + 210) < 600) {
+      for (let x = -3; x <= 3; x++)
+        for (let z = -5; z <= -1; z++) {
+          if (z >= -2 && abs(x) > 1) continue;
+          const key = tileKey(x, z);
+          if (wanted.has(key)) continue;
+          wanted.add(key);
+          if (!tiles.has(key)) queue.push({ key, x, z, level: 2, d: 5 });
+        }
+    }
     for (const [key, tile] of tiles)
       if (!wanted.has(key)) {
         tile.dispose();
@@ -1269,7 +1291,8 @@ function routeHeading(u, p) {
   return angle;
 }
 function terrainBlocked(x, z, radius = 2.35) {
-  if (campaign && hypot(x, z) < peakLimit + radius) return true;
+  if (chapter === 2 && steepIce(x, z, radius)) return true;
+  if (chapter === 1 && hypot(x, z) < peakLimit + radius) return true;
   if (max(abs(x), abs(z)) > extent - radius) return true;
   return nearbySolids(x, z, radius, (o) => {
     const dx = x - o.x,
@@ -1291,7 +1314,10 @@ function atlasBase() {
         h = terrainHeight(a, b),
         woods = forestDensity(a, b);
       const light = 35 + h * 0.49 - woods * 14 + (h - terrainHeight(a - 6, b - 6)) * 2;
-      if (campaign && hypot(a, b) < 158) {
+      if (chapter === 2) {
+        c.fillStyle =
+          h <= waterY ? '#207896' : h < 1 ? '#80bdcb' : 'hsl(201,26%,' + clamp(light + 19, 32, 83) + '%)';
+      } else if (campaign && hypot(a, b) < 158) {
         const v = clamp(50 - 0.28 * h + (h - terrainHeight(a - 5, b - 5)) * 2, 13, 62);
         c.fillStyle = 'hsl(25,19%,' + v + '%)';
       } else c.fillStyle = 'hsl(' + (85 + woods * 58 - h) + ',20%,' + light + '%)';
@@ -1306,7 +1332,8 @@ function atlasBase() {
     c.lineWidth = width;
     c.stroke();
   }
-  if (campaign) chapterMap(c);
+  if (chapter === 2) glacierAtlas(c);
+  else if (campaign) chapterMap(c);
   else {
     stroke((x) => [x, river(x)], '#76bfcd', 42);
     stroke((x) => [x, river(x)], '#347f99', 34);

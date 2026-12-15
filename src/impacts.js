@@ -9,18 +9,21 @@ function onDeck(x, z) {
 }
 function craterAt(x, z, marks = impactTiles.get(tileKey(tileIndex(x), tileIndex(z)))) {
   if (!marks) return 0;
-  let offset = 0;
+  let offset = 0,
+    floor = -1.15;
   for (const mark of marks) {
     const dx = x - mark.x,
       dz = z - mark.z;
-    if (abs(dx) > craterRadius || abs(dz) > craterRadius) continue;
+    const scale = mark.scale || 1;
+    if (abs(dx) > craterRadius * scale || abs(dz) > craterRadius * scale) continue;
+    if (scale > 1) floor = -1.85;
     const rough = sin(4.2 * x + 1.7 * z) * cos(4.6 * z - 2.5 * x);
-    const r = hypot(dx, dz) * (1 + 0.055 * rough);
+    const r = (hypot(dx, dz) * (1 + 0.055 * rough)) / scale;
     const bowl = 1 - smooth(0.1, 2.23, r);
     const lip = smooth(1.47, 2.12, r) * (1 - smooth(2.12, 3.04, r));
     offset += lip * (0.19 + 0.07 * rough) - bowl * mark.depth;
   }
-  return clamp(offset, -1.15, 0.32);
+  return clamp(offset, floor, 0.32);
 }
 function surfaceHeight(x, z) {
   return terrainHeight(x, z) + (impactTiles.size ? craterAt(x, z) : 0);
@@ -33,37 +36,47 @@ function terrainAxis(center, steps, marks, axis, level) {
   const points = new Set(axisPoints),
     interval = [0.25, 0.5, 1][level];
   for (const m of marks) {
-    const lo = max(start, Math.floor(m[axis] - craterRadius));
-    const hi = min(start + tileSize, Math.ceil(m[axis] + craterRadius));
+    const radius = craterRadius * (m.scale || 1);
+    const lo = max(start, Math.floor(m[axis] - radius));
+    const hi = min(start + tileSize, Math.ceil(m[axis] + radius));
     for (let x = lo; x <= hi; x += interval) points.add(x);
   }
   return [...points].sort((a, b) => a - b);
 }
-function excavate(p) {
-  if ((campaign && hypot(p.x, p.z) < peakLimit) || onDeck(p.x, p.z) || terrainHeight(p.x, p.z) <= waterY)
+function excavate(p, heavy = false) {
+  if (
+    (chapter === 1 && hypot(p.x, p.z) < peakLimit) ||
+    onDeck(p.x, p.z) ||
+    terrainHeight(p.x, p.z) <= waterY
+  )
     return;
   // Coalesce repeated strikes at the same spot, including across tile seams.
   const old = impactTiles
     .get(tileKey(tileIndex(p.x), tileIndex(p.z)))
     ?.find((m) => hypot(m.x - p.x, m.z - p.z) < 0.46);
-  if (old && old.depth >= 1.15) return;
+  if (old && old.depth >= (heavy ? 1.85 : 1.15)) return;
   const mark = old || { x: p.x, z: p.z, depth: 0.72 };
   if (old) mark.depth = min(1.15, old.depth + 0.32);
+  if (heavy) {
+    mark.scale = 2.34;
+    mark.depth = 1.85;
+  }
+  const radius = craterRadius * (mark.scale || 1);
   const { x, z } = mark;
   const touched = [];
-  for (let i = tileIndex(x - craterRadius); i <= tileIndex(x + craterRadius); i++)
-    for (let j = tileIndex(z - craterRadius); j <= tileIndex(z + craterRadius); j++) {
+  for (let i = tileIndex(x - radius); i <= tileIndex(x + radius); i++)
+    for (let j = tileIndex(z - radius); j <= tileIndex(z + radius); j++) {
       const key = tileKey(i, j);
       if (!impactTiles.has(key)) impactTiles.set(key, []);
       const marks = impactTiles.get(key);
-      if (!old) marks.push(mark);
+      if (!marks.includes(mark)) marks.push(mark);
       touched.push(key);
     }
   for (const key of touched) tiles.get(key)?.refreshLand();
   // Existing track stamps would otherwise bridge the hollow in mid-air.
   for (let i = 0; i < prints.count; i++) {
     const data = prints.instanceMatrix.array;
-    if (hypot(data[i * 16 + 12] - p.x, data[i * 16 + 14] - p.z) < craterRadius + 0.6) {
+    if (hypot(data[i * 16 + 12] - p.x, data[i * 16 + 14] - p.z) < radius + 0.6) {
       data[i * 16 + 13] = -100;
       prints.instanceMatrix.needsUpdate = true;
     }
@@ -160,7 +173,7 @@ function fractureTexture() {
   return tex;
 }
 let scarMaterial;
-function scarStone(o, point, normal) {
+function scarStone(o, point, normal, heavy) {
   scarMaterial ??= new T.MeshBasicMaterial({
     map: fractureTexture(),
     transparent: true,
@@ -177,7 +190,7 @@ function scarStone(o, point, normal) {
     c = new V();
   const right = new V().crossVectors(abs(normal.y) > 0.91 ? new V(1, 0, 0) : upAxis, normal).normalize();
   const vertical = new V().crossVectors(normal, right);
-  const size = min(1.98, o.r * 1.65);
+  const size = min(heavy ? 5.2 : 1.98, o.r * 1.65);
   const triangles = [];
   for (let i = 0; i < position.count; i += 3) {
     a.fromBufferAttribute(position, i);
@@ -323,13 +336,15 @@ function ejectChips(p, normal, count, material, energy) {
   const metal = material === 'metal';
   const colors = metal
     ? [0x535442, 0x99968b, 0x3d3832, 0x827258]
-    : material === 'rock'
-      ? [0x695f54, 0xaaa08b, 0x817b70, 0xcfc7b8]
-      : [0x563c26, 0x825c38, 0x9d8158, 0x51402f];
+    : material === 'ice'
+      ? [0x88cfeb, 0xade5f4, 0x63aaca, 0xe8fdff]
+      : material === 'rock'
+        ? [0x695f54, 0xaaa08b, 0x817b70, 0xcfc7b8]
+        : [0x563c26, 0x825c38, 0x9d8158, 0x51402f];
   for (let i = 0; i < count; i++) {
     const chip = fragment(p, colors[i % 4], metal);
     if (!chip) break;
-    const size = rand(0.035, 0.14);
+    const size = rand(0.035, 0.14) * (material === 'ice' ? 3 : 1);
     chip.m.geometry = metal ? cube : chipGeometry;
     chip.m.scale.set(size * rand(0.65, 1.55), metal ? 0.018 : size * 0.65, size * (metal ? 2 : 0.92));
     chip.m.rotation.set(rand(0, pi), rand(0, pi), rand(0, pi));
@@ -439,16 +454,16 @@ function advanceWaterParticle(e, dt, t) {
     m.quaternion.setFromUnitVectors(upAxis, temp.copy(e.velocity).normalize());
     m.scale.set(e.size, e.size * (1 + 0.24 * e.velocity.length()), e.size);
   } else if (e.crown) {
-    const width = 0.32 + 1.64 * Math.sqrt(t);
-    m.scale.set(width, 2.37 * sin(pi * Math.sqrt(t)), width);
+    const width = (0.32 + 1.64 * Math.sqrt(t)) * (e.scale || 1);
+    m.scale.set(width, 2.37 * (e.scale || 1) * sin(pi * Math.sqrt(t)), width);
     e.ageUniform.value = t;
     m.material.opacity = 0.79 * (1 - smooth(0.23, 1, t));
   } else {
-    m.scale.setScalar(0.28 + 5.4 * Math.sqrt(t));
+    m.scale.setScalar((0.28 + 5.4 * Math.sqrt(t)) * (e.scale || 1));
     m.material.opacity = 0.48 * (1 - t) ** 2;
   }
 }
-function riverSplash(p) {
+function riverSplash(p, scale = 1) {
   const origin = new V(p.x, waterY + 0.025, p.z);
   const sheet = new T.Mesh(
     waterCrown,
@@ -485,12 +500,12 @@ function riverSplash(p) {
   sheet.position.copy(origin);
   sheet.scale.set(0.28, 0.05, 0.28);
   scene.add(sheet);
-  particles.push({ m: sheet, crown: true, ageUniform, age: 0, maxAge: 0.7 });
-  for (let i = 0; i < 182; i++) {
+  particles.push({ m: sheet, crown: true, scale, ageUniform, age: 0, maxAge: 0.7 * Math.sqrt(scale) });
+  for (let i = 0; i < 182 * Math.sqrt(scale); i++) {
     const a = i * 2.4,
       speed = fxRandom(1.1, 6.8);
     const v = new V(cos(a) * speed, fxRandom(4, 14) - speed * 0.51, sin(a) * speed);
-    sprayDrop(origin, v, fxRandom(0.009, 0.043));
+    sprayDrop(origin, v.multiplyScalar(Math.sqrt(scale)), scale * fxRandom(0.009, 0.043));
   }
   for (let i = 0; i < 3; i++) {
     const m = new T.Mesh(
@@ -505,15 +520,15 @@ function riverSplash(p) {
     );
     m.position.set(p.x, waterY + 0.024, p.z);
     scene.add(m);
-    particles.push({ m, ring: true, age: 0, maxAge: 1.45 + i * 0.58 });
+    particles.push({ m, ring: true, scale, age: 0, maxAge: 1.45 + i * 0.58 });
   }
-  dustCloud(origin, 0xe0f4f6, 12, 1.56);
+  dustCloud(origin, 0xe0f4f6, 12, 1.56 * scale);
   for (const e of particles.slice(-12)) {
     e.velocity.y *= 2.35;
     e.maxAge *= 0.72;
   }
 }
-function projectileBurst(p, dir, object, normal) {
+function projectileBurst(p, dir, object, normal, heavy = false) {
   const kind = object?.kind;
   const n = normal || dir.clone().negate();
   if (!kind) {
@@ -525,16 +540,16 @@ function projectileBurst(p, dir, object, normal) {
       riverSplash(p);
     } else {
       excavate(p);
-      ejectChips(p, upAxis, 32, 'dirt', 5.1);
-      dustCloud(p, 0xa48761, 10, 2.32);
+      ejectChips(p, upAxis, 32, chapter === 2 ? 'ice' : 'dirt', 5.1);
+      dustCloud(p, chapter === 2 ? 0xb8dfeb : 0xa48761, 10, 2.32);
       puff(p, 0xffb356, 2.72, 0.16, 0.82, true);
     }
   } else if (kind === 'rock') {
-    scarStone(object, p, n);
-    ejectChips(p, n, 27, 'rock', 5.4);
-    dustCloud(p, 0xb1a899, 7, 1.45);
+    scarStone(object, p, n, heavy);
+    ejectChips(p, n, 27, object.ice ? 'ice' : 'rock', 5.4);
+    dustCloud(p, object.ice ? 0xb8f3ff : 0xb1a899, 7, 1.45);
     burstSparks(p, n, 11, 6);
-  } else if (['vehicle', 'wreck', 'rail'].includes(kind)) {
+  } else if (['vehicle', 'wreck', 'rail', 'fort'].includes(kind)) {
     burstSparks(p, n, 78, 12.4);
     ejectChips(p, n, 17, 'metal', 5.6);
     puff(p, 0xffce71, 3.65, 0.18, 0.96, true);

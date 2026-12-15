@@ -41,15 +41,16 @@ const skyMap = texture('alpine.jpg'),
 const grit = texture('grit.jpg');
 grit.colorSpace = T.NoColorSpace;
 skyMap.wrapT = T.ClampToEdgeWrapping;
+const terrainStyle = { value: 0 };
 const sky = new T.Mesh(
   new T.SphereGeometry(490, 64, 32),
   new T.ShaderMaterial({
-    uniforms: { panorama: { value: skyMap } },
+    uniforms: { panorama: { value: skyMap }, terrainStyle },
     side: T.BackSide,
     depthWrite: false,
     vertexShader:
       'varying vec3 dir; void main(){dir=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-    fragmentShader: `uniform sampler2D panorama; varying vec3 dir;
+    fragmentShader: `uniform sampler2D panorama; uniform float terrainStyle; varying vec3 dir;
  void main(){
    vec3 d=normalize(dir);
    vec2 uv=vec2(.5+atan(d.x,-d.z)/6.283185,(asin(d.y)*1.27+.323)/1.31);
@@ -61,6 +62,7 @@ const sky = new T.Mesh(
    skyColor=mix(skyColor*vec3(.77,.91,1.08),air,.47*exp(-max(d.y,0.)*10.));
    skyColor+=sunTint*(.33*pow(h,12.)+.7*pow(h,90.)+2.*pow(h,1100.)+9.*smoothstep(.99996,.99999,h));
    skyColor=mix(vec3(.112,.097,.069),skyColor,smoothstep(-.23,-.055,d.y));
+   if(terrainStyle>1.5) skyColor=mix(vec3(.533,.694,.799),skyColor,smoothstep(-.025,.092,d.y));
    gl_FragColor=vec4(skyColor,1.);
  #include <colorspace_fragment>
  }`,
@@ -148,7 +150,6 @@ function distanceTextures(shader, terrain = false) {
     }
   ` + shader.fragmentShader.replaceAll('texture2D(', 'surfaceSample(');
 }
-const volcanicSoil = { value: 0 };
 const earth = new T.MeshPhongMaterial({
   map: grass,
   vertexColors: true,
@@ -157,13 +158,16 @@ const earth = new T.MeshPhongMaterial({
 });
 earth.onBeforeCompile = (shader) => {
   shader.vertexShader =
-    'attribute float cut; varying float vCut;\n' +
-    shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vCut=cut;');
-  shader.uniforms.volcanicSoil = volcanicSoil;
+    'attribute float cut; varying float vCut; varying vec2 vIce;\n' +
+    shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\n vCut=cut; vIce=vec2(position.y-cut,normal.y);',
+    );
+  shader.uniforms.terrainStyle = terrainStyle;
   shader.uniforms.dirt = { value: soil };
   shader.uniforms.relief = { value: grit };
   shader.fragmentShader =
-    'varying float vCut; uniform float volcanicSoil; uniform sampler2D dirt, relief;\n' +
+    'varying float vCut; varying vec2 vIce; uniform float terrainStyle; uniform sampler2D dirt, relief;\n' +
     shader.fragmentShader
       .replace(
         '#include <map_fragment>',
@@ -194,12 +198,35 @@ earth.onBeforeCompile = (shader) => {
      if(fineDetail>0.)meadow*=mix(1.,.83+.81*texture2D(map,world*.59).g,fineDetail);
      gravel*=1.-rut*(.27+.24*grooves);
      gravel=mix(gravel,meadow,.58*smoothstep(.15,.38,turf.g)*(1.-smoothstep(.15,.95,across)));
-     if(volcanicSoil>0.5){
+     if(terrainStyle>1.5){
+       float frost=clamp(.62+gritNormal.x*.1+(.32-dirtColor.r)*.36+sin(world.y*.17)*.037,.35,.82);
+       vec3 snow=vec3(.71,.84,.97)*frost;
+       vec2 fissure=world*.34+gritNormal.xy*.03;
+       float vein=abs(sin(fissure.x+.35*sin(fissure.y*1.32)+fissure.y*.68));
+       float seam=1.-smoothstep(.008,.055+fwidth(vein),vein);
+       vec3 blue=mix(vec3(.045,.24,.36),vec3(.34,.68,.81),frost+gritNormal.y*.29);
+       vec2 wallUV=vec2(world.x+world.y*.7,vIce.x);
+       float fracture=texture2D(dirt,wallUV*vec2(.042,.012)).r;
+       float fault=texture2D(relief,wallUV*vec2(.175,.029)+fracture*.16).r;
+       float strand=smoothstep(.44,.62,fault+fracture*.095);
+       float band=sin(vIce.x*1.26+2.1*sin(world.x*.16)+7.*fracture+1.3*gritNormal.x);
+       float cracks=abs(sin(wallUV.x*.69+fracture*1.75+sin(vIce.x*.25)*.39));
+       float rift=1.-smoothstep(.04,.26+fwidth(cracks),cracks);
+       vec3 face=mix(vec3(.012,.069,.12),vec3(.28,.62,.76),.17+.52*strand+fracture*.44);
+       face*=.82+band*.105-rift*.48;
+       face=mix(face,snow,smoothstep(32.,45.,vIce.x+4.*fault+fracture*4.));
+       blue=mix(face,blue,smoothstep(.35,.86,vIce.y));
+       float ice=max(1.-smoothstep(.28,1.63,vIce.x),1.-smoothstep(.35,.88,vIce.y));
+       meadow=mix(snow,blue*(.88+seam*.2),ice);
+       gravel=mix(meadow,vec3(.17,.225,.26)*(.92+gritNormal.r*.4),.58-.29*ice+.18*rut);
+       gritNormal*=.41;
+     }else if(terrainStyle>0.5){
        float ash=1.-smoothstep(119.,162.,length(world)+gritNormal.x*5.);
        meadow=mix(meadow,gravel*vec3(.58,.48,.42),ash);
      }
      float scorched=smoothstep(.005,.12,abs(vCut)+.018*(pebbles.r-.32));
      vec3 exposed=pebbles*vec3(.57,.39,.25)*(.53+gritNormal.r*.24);
+     if(terrainStyle>1.5) exposed=mix(vec3(.04,.16,.24),vec3(.8,.94,1.),smoothstep(-.21,.18,vCut+gritNormal.r*.35));
      exposed*=mix(.32,1.38,smoothstep(-.58,.18,vCut));
      diffuseColor.rgb*=mix(mix(meadow,gravel,road)*vColor.g,exposed,scorched);
    `,
@@ -215,7 +242,7 @@ earth.onBeforeCompile = (shader) => {
       .replace(
         '#include <specularmap_fragment>',
         `
-     float specularStrength = road*(.16+.64*rut);
+     float specularStrength = terrainStyle>1.5 ? .12+.69*(1.-smoothstep(.35,1.35,vIce.x)) : road*(.16+.64*rut);
    `,
       );
   distanceTextures(shader, true);

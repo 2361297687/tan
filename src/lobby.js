@@ -44,6 +44,38 @@ function locateSpawn(x, z, blocked) {
   const cards = [...document.querySelectorAll('.models button')];
   const map = $('spawnMap');
   const count = $('count');
+  let selected = 1;
+  const chapterText = [
+    ...document.querySelectorAll(
+      '.chapter-text small, .chapter-text h2, .chapter-text p, .orders strong, .orders p',
+    ),
+  ];
+  const first = chapterText.map((el) => el.innerHTML);
+  const second = [
+    '第二关　 /　 霜脊冰原',
+    '冲锋陷阵',
+    '车队刚驶出赤峰，北方的冰峡便传来两声巨响。冰崖上的基地封锁了补给线。穿过冻湖，赶在下一支车队抵达前打通隘口。',
+    '摧毁 <em>2</em> 座巨炮，再摧毁基地',
+    '进入巨炮 250 米内就会遭到持续轰击。正面是绝壁，可绕到北侧缓坡登顶。守军在 120 米内或受击后追击，无需全歼。',
+  ];
+  function chooseChapter(index) {
+    selected = index;
+    const ice = index === 2;
+    $('chapter1').setAttribute('aria-pressed', String(!ice));
+    $('chapter2').setAttribute('aria-pressed', String(ice));
+    const image = $('chapterImage');
+    image.src = ice ? image.dataset.secondSrc : image.dataset.firstSrc;
+    chapterText.forEach((el, i) => (el.innerHTML = (ice ? second : first)[i]));
+    for (const label of document.querySelectorAll('.roster i')) label.textContent = ice ? '× 2' : '× 4';
+  }
+  $('chapter1').onclick = () => chooseChapter(1);
+  $('chapter2').onclick = () => chooseChapter(2);
+  $('nextChapter').onclick = () => {
+    leaveBattle();
+    screen('config');
+    chooseChapter(2);
+    selectMode(true);
+  };
   function screen(next) {
     mode = next;
     for (const id of ['home', 'config', 'loading']) $(id).hidden = next !== id;
@@ -56,6 +88,7 @@ function locateSpawn(x, z, blocked) {
     selectMode(!$('story').hidden);
   };
   function selectMode(story) {
+    if (story && !$('chapterImage').hasAttribute('src')) chooseChapter(selected);
     const panel = $(story ? 'story' : 'custom');
     for (const image of panel.querySelectorAll('img[data-src]')) {
       image.src = image.dataset.src;
@@ -172,7 +205,7 @@ function locateSpawn(x, z, blocked) {
   // Source builds fetch scripts on demand. The offline build stores their
   // contents in inert script tags. Execute each classic script once, in order.
   let bootError;
-  async function loadEngine() {
+  async function loadEngine(level) {
     // The offline menu can be used while the rest of the document is arriving.
     if (document.readyState === 'loading')
       await new Promise((resolve) =>
@@ -180,6 +213,7 @@ function locateSpawn(x, z, blocked) {
       );
     const scripts = document.querySelectorAll('script[data-game-src]');
     for (const source of scripts) {
+      if (source.dataset.gameSrc === 'glacier.js' && level !== 2) continue;
       const script = document.createElement('script');
       // Classic script execution errors are reported on window, not by append().
       const failed = (event) => {
@@ -235,21 +269,26 @@ function locateSpawn(x, z, blocked) {
     screen('loading');
     $('retry').hidden = true;
     const card = cards[story ? 0 : deployment.variant];
-    const area = story ? '赤峰平原' : '松岭山谷';
-    $('loadingTitle').textContent = story ? '第一关　 /　 初露锋芒' : 'IRON FRONT　 /　 松岭山谷';
+    const level = story ? selected : 0;
+    const area = ['松岭山谷', '赤峰平原', '霜脊冰原'][level];
+    $('loadingTitle').textContent = [
+      'IRON FRONT　 /　 松岭山谷',
+      '第一关　 /　 初露锋芒',
+      '第二关　 /　 冲锋陷阵',
+    ][level];
     const name = card.querySelector('b').textContent + '-' + card.querySelector('small').textContent;
     $('vehicleName').textContent = name;
     $('mission').textContent =
       name +
-      '　/　敌军 ' +
-      (story ? $('story').querySelector('em').textContent : deployment.count) +
-      ' 辆';
+      (level === 2
+        ? '　/　守军 6 辆 · 巨炮 2 座'
+        : '　/　敌军 ' + (story ? 12 : deployment.count) + ' 辆');
     try {
       await progress(4, '准备战场资源');
       await frame();
-      await loadEngine();
+      await loadEngine(level);
       await progress(15, '部署战车');
-      reset('loading', story);
+      reset('loading', level);
       await progress(28, '生成出生点附近的地形');
       steer(0);
       const pending = queue.length;

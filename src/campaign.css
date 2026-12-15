@@ -321,3 +321,131 @@
     height: 49px;
   }
 }
+.chapters {
+  position: absolute;
+  z-index: 2;
+  top: clamp(12px, 2.4vh, 26px);
+  left: 5%;
+  display: flex;
+  gap: 4px;
+  background: #091420de;
+  border: 1px solid #c3dbe052;
+  padding: 4px;
+  box-shadow: 0 6px 24px #06131d66;
+}
+#lobby .chapters button {
+  width: auto;
+  height: clamp(32px, 4.8vh, 46px);
+  padding: 0 clamp(10px, 1.3vw, 20px);
+  font-size: clamp(12px, 1.7vh, 17px);
+  border: 0;
+  color: #e6edf4;
+  background: transparent;
+  letter-spacing: 0.05em;
+}
+#lobby .chapters button:hover {
+  background: #55849d77;
+}
+#lobby .chapters button[aria-pressed='true'],
+#nextChapter {
+  background: var(--gold);
+  color: #101d27;
+}
+#fortStatus {
+  position: absolute;
+  right: var(--edge);
+  top: calc(var(--edge) + 54px);
+  display: flex;
+  gap: 3px;
+}
+#fortStatus span {
+  font-size: 12px;
+  background: #0a1823bf;
+  padding: 6px 9px;
+  min-width: 73px;
+  text-align: center;
+  color: white;
+}
+#fortStatus span:after {
+  content: '';
+  display: block;
+  margin-top: 4px;
+  width: var(--life);
+  height: 3px;
+  background: #ffb542;
+}
+#fortStatus .protected:after,
+.marker.protected div:before {
+  background: #85e2ff;
+}
+#fortStatus .charging {
+  background: #ab3c19e3;
+}
+#fortStatus .lost {
+  opacity: 0.65;
+}
+.marker.objective {
+  color: #fff0c9;
+  gap: 3px;
+  white-space: nowrap;
+}
+.marker.objective div {
+  width: 68px;
+}
+.marker.objective i {
+  border-radius: 50%;
+  border-color: #ffbb48;
+  background: #aa5725;
+}
+.marker.protected i {
+  border-color: #a9eaff;
+  background: #235578;
+}
+.touch #fortStatus {
+  right: var(--right);
+  top: calc(var(--top) + 48px);
+}
+.touch #fortStatus span {
+  min-width: 54px;
+  font-size: 10px;
+  padding: 4px;
+}
+.touch .marker.objective div {
+  width: 44px;
+}
+@media (max-height: 420px) and (orientation: landscape) {
+  .chapters {
+    top: 8px;
+    left: 3%;
+    padding: 2px;
+  }
+  #lobby .chapters button {
+    height: 29px;
+    padding: 0 7px;
+  }
+  .chapter-text {
+    padding: 4%;
+  }
+}
+@media (max-width: 580px) {
+  .chapter-art {
+    min-height: 300px;
+  }
+  .touch .chapter-art {
+    min-height: 278px;
+  }
+  .marker.objective span {
+    font-size: 10px;
+  }
+}
+@media (orientation: portrait) {
+  .touch #fortStatus {
+    top: calc(var(--top) + 62px + 8vw);
+  }
+}
+@media (orientation: landscape) and (max-width: 620px) {
+  .touch #hud:has(#fortStatus:not([hidden])) #compass {
+    left: 43%;
+    width: 30vw;
+  }
+}

@@ -1,6 +1,7 @@
 'use strict';
 // Chapter one uses the same world coordinates as the valley, with its own scenery index.
-let campaign = false;
+let chapter = 0,
+  campaign = false;
 const peakLimit = 110,
   alertRadius = 120;
 const chapterTypes = [
@@ -229,16 +230,23 @@ function unloadMap() {
     });
     summit = null;
   }
+  if (chapter === 2) disposeGlacier();
+  chapter = 0;
   reliefMap = villages = null;
   campaign = false;
 }
-function switchMap(useStory) {
+function switchMap(level) {
+  level = Number(level);
   // Restarts reuse the current map. Returning to the lobby leaves no active map.
-  if (reliefMap && campaign === useStory) return;
+  if (reliefMap && chapter === level) return;
   if (villages) unloadMap();
-  campaign = useStory;
+  chapter = level;
+  campaign = chapter !== 0;
   villages = campaign ? outposts : valleyVillages;
-  if (campaign) {
+  if (chapter === 2) {
+    villages = iceVillages;
+    glacierScenery();
+  } else if (campaign) {
     chapterScenery();
     summit = makeSummit();
   } else {
@@ -250,9 +258,11 @@ function switchMap(useStory) {
   reliefMap = atlasBase();
   camera.far = campaign ? 1900 : 620;
   sky.scale.setScalar(campaign ? 3.6 : 1);
-  scene.fog.density = campaign ? 0.0038 : 0.0059;
-  volcanicSoil.value = campaign ? 1 : 0;
-  $('mapTitle').textContent = $('area').textContent = campaign ? '赤峰平原' : '松岭山谷';
-  $('legend').textContent = campaign ? '◎ 陡坡边界' : '▰ 桥梁';
-  $('menuTitle').textContent = campaign ? '第一关　 /　 初露锋芒' : 'IRON FRONT　 /　 松岭山谷';
+  scene.fog.density = chapter === 2 ? 0.00235 : campaign ? 0.0038 : 0.0059;
+  scene.fog.color.setHex(chapter === 2 ? 0xc1d9e7 : 0xb1bfca);
+  sun.color.setHex(chapter === 2 ? 0xfff1d8 : 0xffe0a7);
+  terrainStyle.value = chapter;
+  $('mapTitle').textContent = $('area').textContent = ['松岭山谷', '赤峰平原', '霜脊冰原'][chapter];
+  $('legend').textContent = ['▰ 桥梁', '◎ 陡坡边界', '★ 基地　● 巨炮'][chapter];
+  $('menuTitle').textContent = $('loadingTitle').textContent;
 }

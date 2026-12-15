@@ -32,7 +32,7 @@
   <button class="primary" id="start">开始游戏</button>
   <div class="base">
    <svg viewBox="0 0 24 24"><path d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13Z M12 6a3 3 0 1 0 0 6 3 3 0 1 0 0-6" fill-rule="evenodd"/></svg>
-   赤峰平原 <span>/　松岭山谷</span><i></i><b>单人模式</b>
+   赤峰平原 <span>/　霜脊冰原　/　松岭山谷</span><i></i><b>单人模式</b>
   </div>
  </div>
  <div id="config" hidden>
@@ -46,7 +46,11 @@
    </div>
    <div id="story">
     <div class="chapter-art">
-     <img alt="" data-src="assets/redpeak.webp">
+     <img id="chapterImage" alt="" data-first-src="assets/redpeak.webp" data-second-src="assets/glacier.webp">
+     <div class="chapters" role="group" aria-label="选择剧情关卡">
+      <button id="chapter1" aria-pressed="true">01　初露锋芒</button>
+      <button id="chapter2" aria-pressed="false">02　冲锋陷阵</button>
+     </div>
      <div class="chapter-text">
       <small>第一关　 /　 赤峰平原</small>
       <h2>初露锋芒</h2>
@@ -56,7 +60,7 @@
     <div class="orders">
      <h3>任务目标</h3>
      <strong>消灭环山地带的全部 <em>12</em> 辆敌车</strong>
-     <p>驾驶先锋-01 从南侧出发。敌车各自警戒。首次进入敌车 120 米内，它就会持续追击，拉开距离也无法甩脱。可驶上火山缓坡，陡壁无法翻越。</p>
+     <p>驾驶先锋-01 从南侧出发。敌车各自警戒。进入敌车 120 米内或从远处击中它，都会引发持续追击。可驶上火山缓坡，陡壁无法翻越。</p>
      <h3>敌军情报</h3>
      <div class="roster">
       <div><img alt="" data-src="assets/guard3.webp"><b>疾影</b><span>高速　低伤　快弹</span><i>× 4</i></div>
@@ -159,6 +163,7 @@
   <button id="pause" aria-label="暂停 (P)" title="暂停 P"><svg viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg></button>
  </aside>
  <div id="markers"></div>
+ <div id="fortStatus" hidden><span></span><span></span><span></span></div>
  <div id="sight"><svg viewBox="-50 -50 100 100">
   <circle r="25" fill="none" stroke="#fff9" stroke-width="1"/>
   <circle id="reload" r="25" fill="none" stroke="#fff" stroke-width="2" transform="rotate(-90)" stroke-dasharray="157.1"/>
@@ -204,7 +209,7 @@
   <button id="fix" hidden>按住抢修</button>
  </div>
 </div>
-<section id="menu" hidden><div><small id="menuTitle">IRON FRONT　 /　 松岭山谷</small><h1 id="headline"></h1><p id="debrief" hidden></p><p id="result"></p><button id="resume">继续战斗</button><button id="restart">重新开始</button><button id="leave">返回主页</button></div></section>
+<section id="menu" hidden><div><small id="menuTitle">IRON FRONT　 /　 松岭山谷</small><h1 id="headline"></h1><p id="debrief" hidden></p><p id="result"></p><button id="resume">继续战斗</button><button hidden id="nextChapter">下一关</button><button id="restart">重新开始</button><button id="leave">返回主页</button></div></section>
 <div id="atlas" hidden>
   <div class="mapHead"><strong id="mapTitle">松岭山谷</strong><span>战区全图　2 × 2 km</span><b>北 ↑</b></div>
   <canvas id="mapView" width="1000" height="1000"></canvas>
@@ -221,5 +226,6 @@
 <script type="text/plain" data-game-src="lighting.js"></script>
 <script type="text/plain" data-game-src="game.js"></script>
 <script type="text/plain" data-game-src="touch.js"></script>
+<script type="text/plain" data-game-src="glacier.js"></script>
 </body>
 </html>

@@ -437,7 +437,16 @@ function closingSpeed(hit, speed) {
 }
 // Soft objects yield more readily. The normal component, not dashboard speed,
 // drives both the collision threshold and the severity of the impact.
-const resistance = { rock: 1.13, house: 0.92, rail: 0.83, pole: 0.62, tree: 0.48, wreck: 1, vehicle: 1 };
+const resistance = {
+  fort: 1.1,
+  rock: 1.13,
+  house: 0.92,
+  rail: 0.83,
+  pole: 0.62,
+  tree: 0.48,
+  wreck: 1,
+  vehicle: 1,
+};
 function ram(u, hit, speed) {
   const v = hit.other;
   const factor = resistance[hit.kind];

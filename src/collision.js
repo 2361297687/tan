@@ -52,7 +52,7 @@ function indexLandObjects() {
     if (o.kind === 'rock') {
       dummy.position.set(o.x, terrainHeight(o.x, o.z) - 0.22, o.z);
       dummy.rotation.set(0.17, o.angle, 0.14);
-      dummy.scale.set(o.r * 1.18, o.r * 0.91, o.r);
+      dummy.scale.set(o.r * 1.18, o.r * (o.ice ? 2.24 : 0.91), o.r);
       dummy.updateMatrix();
       o.matrix = dummy.matrix.clone();
       register({ ...o, r: o.r * 1.06 });
@@ -228,7 +228,8 @@ function roundContact(a, b) {
   };
 }
 function vehicleContact(u, x, z, angle = u.angle) {
-  if (campaign) {
+  if (chapter === 2 && steepIce(x, z, hullLength)) return iceWall(x, z);
+  if (chapter === 1) {
     const r = hypot(x, z);
     if (r < peakLimit + hullLength)
       return {
@@ -279,6 +280,7 @@ const contactText = {
   boundary: '已到达战区边界',
   slope: '坡度过陡，无法继续攀爬',
   house: '碰到房屋',
+  fort: '碰到阵地工事',
   tree: '碰到树干',
   rail: '碰到桥栏',
   rock: '碰到岩石',
@@ -418,7 +420,7 @@ const treeRayMeshes = pines.map(([core]) => new T.Mesh(core, pineMaterials[0]));
 const stoneRayMesh = new T.Mesh(rocks[0], rockMat);
 const sceneryRay = new T.Raycaster(),
   upAxis = new V(0, 1, 0);
-function sceneRange(from, dir, limit, result) {
+function sceneRange(from, dir, limit, result, ignore) {
   let d = limit,
     nearest = null,
     candidate;
@@ -438,10 +440,17 @@ function sceneRange(from, dir, limit, result) {
     if (first) accept(first.distance);
   }
   function visit(o) {
-    if (seen.has(o)) return;
+    if (o === ignore || seen.has(o)) return;
     seen.add(o);
     candidate = o;
-    if (o.kind === 'wreck') {
+    if (o.kind === 'fort') {
+      const model = o.hp ? o.intact : o.ruins;
+      model.updateWorldMatrix(true, true);
+      sceneryRay.set(from, dir);
+      sceneryRay.far = d;
+      const hit = sceneryRay.intersectObject(model, true)[0];
+      if (hit) accept(hit.distance, hit.face.normal.clone().transformDirection(hit.object.matrixWorld));
+    } else if (o.kind === 'wreck') {
       const c = contactWith(o.unit, from, dir, d);
       if (c) accept(c.distance, c.face.normal.clone().transformDirection(c.object.matrixWorld));
     } else if (o.kind === 'rock') {
@@ -458,7 +467,7 @@ function sceneRange(from, dir, limit, result) {
     } else if (o.kind === 'rail') {
       if (!seen.has(o.bridge)) {
         seen.add(o.bridge);
-        cast(bridgeAsset, o.bridge, 0, 0, 0);
+        cast((bridgeAsset ??= bridgeModel()), o.bridge, 0, 0, 0);
       }
     } else if (o.kind === 'house')
       cast(houseAsset(o, 0), o.x, terrainHeight(o.x, o.z) - 0.84, o.z, atan2(o.s, o.c));
@@ -468,7 +477,7 @@ function sceneRange(from, dir, limit, result) {
         key = 'end' + center + Math.sign(o.z);
       if (!seen.has(key)) {
         seen.add(key);
-        cast(approachAsset, center, 1.5, 0, o.z < 0 ? pi : 0);
+        cast((approachAsset ??= approachModel()), center, 1.5, 0, o.z < 0 ? pi : 0);
       }
     } else {
       if (result && o.kind === 'tree') {

@@ -42,6 +42,16 @@
     'idle outside radius',
   );
   check(rounds.length === 0, 'no distant fire');
+  const guard = foes[0];
+  const m = new T.Mesh(orb, tracer);
+  m.position.copy(guard.body.position).add(new V(0, 1.18, 6));
+  const shot = { m, velocity: new V(0, 0, -112), u: player, left: 245 };
+  check(
+    distance(player, guard) > alertRadius && advanceRound(shot, 0.1) && guard.hp < 100,
+    'hit beyond 120 m',
+  );
+  check(guard.alerted && !foes.slice(1).some((e) => e.alerted), 'only struck guard pursues');
+  reset();
   Object.assign(player, { x: 0, z: 165, angle: 0, speed: 10 });
   moveVehicle(player, 72);
   check(
@@ -81,7 +91,10 @@
       drawBattle(0.1);
       active = false;
       check(navGoal === cellAt(player.x, player.z), 'distant pursuit updates the route');
-      check(foes.every((e) => e === unit || !e.alerted), 'other guards remain idle');
+      check(
+        foes.every((e) => e === unit || !e.alerted),
+        'other guards remain idle',
+      );
     }
     for (let k = 0; k < 20; k++) {
       clock += 0.1;
