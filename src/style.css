@@ -494,6 +494,24 @@ section button {
   }
 }
 
+#ford:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #98e6ff;
+  font-size: 13px;
+  padding: 4px 0 7px;
+  font-variant-numeric: tabular-nums;
+}
+#ford svg {
+  width: 21px;
+}
+#soundings {
+  color: white;
+}
+#drag {
+  margin-left: auto;
+}
 #zones {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

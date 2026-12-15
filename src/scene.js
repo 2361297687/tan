@@ -1113,7 +1113,7 @@ function updateTreads(u) {
       const t = (i + 0.5) / count;
       const px = last.x + (x - last.x) * t,
         pz = last.z + (z - last.z) * t;
-      if (impactTiles.size && abs(craterAt(px, pz)) > 0.018) continue;
+      if (waterDepth(px, pz) > 0 || (impactTiles.size && abs(craterAt(px, pz)) > 0.018)) continue;
       dummy.position.set(px, ground(px, pz) + 0.036, pz);
       dummy.rotation.set(
         -Math.atan(ground(px, pz + 0.5) - ground(px, pz - 0.5)),

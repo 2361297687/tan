@@ -20,7 +20,7 @@ def main():
         page.goto("http://localhost/index.html")
         page.wait_for_function("mode === 'play' && !dirty", timeout=90000)
         result = 0
-        for script in ("world.js", "destruction.js", "impacts.js", "visuals.js"):
+        for script in ("world.js", "destruction.js", "impacts.js", "visuals.js", "water.js"):
             result += page.evaluate((folder / script).read_text(encoding="utf-8"))
         browser.close()
     if errors:

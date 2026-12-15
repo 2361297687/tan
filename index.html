@@ -502,6 +502,24 @@ section button {
   }
 }
 
+#ford:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #98e6ff;
+  font-size: 13px;
+  padding: 4px 0 7px;
+  font-variant-numeric: tabular-nums;
+}
+#ford svg {
+  width: 21px;
+}
+#soundings {
+  color: white;
+}
+#drag {
+  margin-left: auto;
+}
 #zones {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -683,6 +701,10 @@ section button {
   <div class="line"><svg viewBox="0 0 74 34"><path d="M1 19h7l4-5h8l3-8h5V3h9v3h6l5 4h23v3H48l-2 3 10 1 8 4H1zm3 4h57l-8 9H12zm9 2 3 4h34l3-4z" fill-rule="evenodd"/></svg><strong>先锋-01</strong><span id="hp">100</span><small>/ 100</small></div>
   <div class="bar"><div id="health"></div></div>
   <div id="zones" aria-label="分区护甲"></div>
+  <div id="ford" hidden>
+   <svg viewBox="0 0 24 16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M0 4q3-4 6 0t6 0 6 0 6 0M0 11q3-4 6 0t6 0 6 0 6 0"/></svg>
+   涉水 <b id="soundings"></b><span id="drag"></span>
+  </div>
   <div id="repair" hidden></div>
   <div class="speed"><b id="speed">0</b> KM/H <em></em><svg viewBox="0 0 12 28"><path d="M2 12Q2 6 6 1q4 5 4 11v11H2zm0 13h8v2H2z"/></svg><span id="ready">已装填</span></div>
  </div>
@@ -1848,7 +1870,7 @@ function updateTreads(u) {
       const t = (i + 0.5) / count;
       const px = last.x + (x - last.x) * t,
         pz = last.z + (z - last.z) * t;
-      if (impactTiles.size && abs(craterAt(px, pz)) > 0.018) continue;
+      if (waterDepth(px, pz) > 0 || (impactTiles.size && abs(craterAt(px, pz)) > 0.018)) continue;
       dummy.position.set(px, ground(px, pz) + 0.036, pz);
       dummy.rotation.set(
         -Math.atan(ground(px, pz + 0.5) - ground(px, pz - 0.5)),
@@ -2242,7 +2264,130 @@ function contactBurst(u, hit, speed, p) {
   if (u === player || hit.other === player) ride += min(0.04, speed * 0.003);
 }
 const rippleBand = new T.RingGeometry(0.93, 1, 112).rotateX(-pi / 2);
+// The hollow sheet rises first. Detached droplets follow separate arcs,
+// then the slower ripples and mist remain after the sheet has collapsed.
+function makeCrown() {
+  const geo = new T.CylinderGeometry(1, 0.58, 1, 160, 6, true);
+  const p = geo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i),
+      z = p.getZ(i),
+      a = atan2(z, x),
+      t = p.getY(i) + 0.5;
+    const rise = 0.81 + 0.11 * sin(11 * a) + 0.12 * cos(17 * a) + 0.09 * sin(39 * a);
+    const width = 1 + 0.08 * cos(7 * a) + 0.14 * t * sin(14 * a);
+    p.setXYZ(i, x * width, t * rise, z * width);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+const waterCrown = makeCrown(),
+  dropShape = new T.SphereGeometry(1, 8, 6);
+const dropFinish = new T.MeshStandardMaterial({
+  color: 0xe4faff,
+  roughness: 0.16,
+  envMapIntensity: 1.5,
+  emissive: 0x334e59,
+  transparent: true,
+  opacity: 0.83,
+  depthWrite: false,
+});
+function sprayDrop(p, v, size) {
+  const m = new T.Mesh(dropShape, dropFinish);
+  m.position.copy(p);
+  m.scale.setScalar(size);
+  scene.add(m);
+  particles.push({ m, velocity: v, size, age: 0, maxAge: 2.1, drop: true });
+}
+function bowSpray(u) {
+  const c = cos(u.angle),
+    s = sin(u.angle),
+    travel = Math.sign(u.speed);
+  const power = min(1, abs(u.speed) / 5);
+  for (const side of [-1, 1]) {
+    const point = new V(
+      u.x + side * 1.72 * c + travel * 3 * s,
+      waterY + 0.06,
+      u.z + side * 1.72 * s - travel * 3 * c,
+    );
+    if (!waterDepth(point.x, point.z)) continue;
+    for (let i = 0; i < 6; i++) {
+      const across = side * fxRandom(0.6, 2.6) * power;
+      const forward = travel * fxRandom(0.4, 2.1) * power;
+      sprayDrop(
+        point,
+        new V(c * across + s * forward, fxRandom(1.1, 3.35) * power, s * across - c * forward),
+        fxRandom(0.016, 0.052),
+      );
+    }
+  }
+}
+function advanceWaterParticle(e, dt, t) {
+  const m = e.m;
+  if (e.drop) {
+    e.velocity.y -= 13 * dt;
+    m.position.addScaledVector(e.velocity, dt);
+    if (m.position.y <= waterY) {
+      e.age = e.maxAge;
+      m.visible = false;
+      return;
+    }
+    m.quaternion.setFromUnitVectors(upAxis, temp.copy(e.velocity).normalize());
+    m.scale.set(e.size, e.size * (1 + 0.24 * e.velocity.length()), e.size);
+  } else if (e.crown) {
+    const width = 0.32 + 1.64 * Math.sqrt(t);
+    m.scale.set(width, 2.37 * sin(pi * Math.sqrt(t)), width);
+    e.ageUniform.value = t;
+    m.material.opacity = 0.79 * (1 - smooth(0.23, 1, t));
+  } else {
+    m.scale.setScalar(0.28 + 5.4 * Math.sqrt(t));
+    m.material.opacity = 0.48 * (1 - t) ** 2;
+  }
+}
 function riverSplash(p) {
+  const origin = new V(p.x, waterY + 0.025, p.z);
+  const sheet = new T.Mesh(
+    waterCrown,
+    new T.MeshStandardMaterial({
+      color: 0xd9f1f2,
+      alphaMap: cloudMap,
+      roughness: 0.24,
+      emissive: 0x27454f,
+      transparent: true,
+      opacity: 0.76,
+      depthWrite: false,
+      side: T.DoubleSide,
+    }),
+  );
+  // Tear the upper sheet into narrow streams with the same noise field
+  // as the mist. Scrolling the field breaks up its outline as it falls.
+  const ageUniform = { value: 0 };
+  sheet.material.onBeforeCompile = (shader) => {
+    shader.uniforms.splashAge = ageUniform;
+    shader.fragmentShader =
+      'uniform float splashAge;\n' +
+      shader.fragmentShader.replace(
+        '#include <alphamap_fragment>',
+        `
+      vec2 flowUV=vAlphaMapUv*vec2(11.,.83)-vec2(0.,splashAge*.53);
+      vec2 foam=texture2D(alphaMap,flowUV).rg;
+      float bubbles=texture2D(alphaMap,flowUV*vec2(1.72,4.2)).r;
+      float rim=foam.r*.74+bubbles*.48+foam.g*.32;
+      diffuseColor.a*=smoothstep(.09,.52,rim-vAlphaMapUv.y*.69-.14*splashAge);
+      diffuseColor.a*=1.-smoothstep(.77,1.,vAlphaMapUv.y);
+      diffuseColor.rgb*=.6+.98*bubbles;`,
+      );
+  };
+  sheet.position.copy(origin);
+  sheet.scale.set(0.28, 0.05, 0.28);
+  scene.add(sheet);
+  particles.push({ m: sheet, crown: true, ageUniform, age: 0, maxAge: 0.7 });
+  for (let i = 0; i < 182; i++) {
+    const a = i * 2.4,
+      speed = fxRandom(1.1, 6.8);
+    const v = new V(cos(a) * speed, fxRandom(4, 14) - speed * 0.51, sin(a) * speed);
+    sprayDrop(origin, v, fxRandom(0.009, 0.043));
+  }
   for (let i = 0; i < 3; i++) {
     const m = new T.Mesh(
       rippleBand,
@@ -2258,9 +2403,9 @@ function riverSplash(p) {
     scene.add(m);
     particles.push({ m, ring: true, age: 0, maxAge: 1.45 + i * 0.58 });
   }
-  dustCloud(p, 0xc1e8ea, 12, 1.56);
+  dustCloud(origin, 0xe0f4f6, 12, 1.56);
   for (const e of particles.slice(-12)) {
-    e.velocity.y *= 3;
+    e.velocity.y *= 2.35;
     e.maxAge *= 0.72;
   }
 }
@@ -2272,7 +2417,7 @@ function projectileBurst(p, dir, object, normal) {
       burstSparks(p, upAxis, 36, 9);
       ejectChips(p, upAxis, 12, 'rock', 4);
       dustCloud(p, 0x96877b, 5, 1.45);
-    } else if (terrainHeight(p.x, p.z) <= waterY) {
+    } else if (waterDepth(p.x, p.z) > 0) {
       riverSplash(p);
     } else {
       excavate(p);
@@ -2310,6 +2455,8 @@ function resetImpacts() {
 // All positions, roads, water crossings and both maps share the same metre grid.
 const extent = 1000,
   tileSize = 100,
+  waterY = -0.55,
+  channelDepth = 1.35,
   bridgeXs = [-720, -360, 0, 360, 720];
 const smooth = (a, b, t) => {
   const v = clamp((t - a) / (b - a), 0, 1);
@@ -2326,7 +2473,12 @@ function roadDistance(x, z) {
 }
 function terrainHeight(x, z) {
   const bank = abs(z - river(x));
-  if (bank < 27) return -4.5 + 6 * smooth(11, 27, bank);
+  // A shallow channel and a rounded bank meet the dry plain at y=1.5.
+  // The deck has its own elevation and never pulls the riverbed upwards.
+  if (bank < 27) {
+    const bed = waterY - channelDepth + 0.85 * smooth(5, 21, bank);
+    return bed + (1.5 - bed) * smooth(17, 27, bank);
+  }
   const ridge =
     12 + 6 * sin(0.008 * x + 0.014 * z) + 5 * cos(0.012 * z - 0.016 * x) + 3 * sin(0.024 * x + 0.02 * z);
   const hills = max(0, ridge) * smooth(35, 200, bank);
@@ -2347,9 +2499,11 @@ function ground(x, z) {
 function outOfBounds(x, z) {
   return max(abs(x), abs(z)) > extent;
 }
-function inRiver(x, z) {
-  if (abs(z) < 28 && abs(x - crossing(x)) <= 6.97) return false;
-  return abs(z - river(x)) < 23;
+function waterDepth(x, z) {
+  return max(0, waterY - ground(x, z));
+}
+function wadingFactor(depth) {
+  return 1 - 0.57 * smooth(0, channelDepth, depth);
 }
 function forestDensity(x, z) {
   return clamp(
@@ -2822,8 +2976,7 @@ function approachModel() {
   return g;
 }
 const approachAsset = approachModel();
-const waterY = -0.55,
-  riverMap = { value: null },
+const riverMap = { value: null },
   riverMatrix = { value: new T.Matrix4() };
 const water = new T.MeshPhongMaterial({
   color: 0x234b50,
@@ -2834,6 +2987,7 @@ const water = new T.MeshPhongMaterial({
 const waterTime = { value: 0 };
 water.onBeforeCompile = (s) => {
   s.uniforms.waves = { value: grit };
+  s.uniforms.wakes = { value: wakes };
   s.uniforms.time = waterTime;
   s.uniforms.riverMap = riverMap;
   s.uniforms.riverMatrix = riverMatrix;
@@ -2846,6 +3000,7 @@ water.onBeforeCompile = (s) => {
  flow=(modelMatrix*vec4(position,1.)).xz;`,
     );
   s.fragmentShader =
+    `uniform vec4 wakes[${wakes.length}];` +
     'uniform sampler2D waves,riverMap; uniform mat4 riverMatrix; uniform float time; varying vec2 flow;\n' +
     s.fragmentShader
       .replace(
@@ -2854,6 +3009,27 @@ water.onBeforeCompile = (s) => {
  vec2 ripple=texture2D(waves,flow*vec2(.026,.08)+vec2(time*.015,0.)).rg+
  texture2D(waves,flow*vec2(.08,.034)-time*.009).rg-1.;
  ripple+=.43*(texture2D(waves,flow*vec2(.21,.48)+vec2(.013,-.027)*time).rg-.5);
+ // Wake direction follows travel, including reverse. The bow pushes a
+ // curved ridge outwards and the two track streams fan out behind it.
+ float foam=0.;
+ vec2 froth=texture2D(waves,flow*.56+vec2(time*.07,0.)).rg-.5;
+ for(int i=0;i<${wakes.length};i++){
+   vec4 wake=wakes[i];
+   float strength=length(wake.zw);
+   vec2 offset=flow-wake.xy;
+   if(strength<.01 || dot(offset,offset)>196.) continue;
+   vec2 dir=wake.zw/strength, side=vec2(-dir.y,dir.x);
+   float along=dot(offset,dir);
+   float across=dot(offset,side);
+   float edge=abs(across)-1.86-.28*max(0.,2.-along);
+   float bow=along-3.38+.16*across*across;
+   float trail=smoothstep(-13.,-1.,along)*(1.-smoothstep(1.,3.3,along));
+   float front=exp(-bow*bow*2.1)*(1.-smoothstep(1.5,3.4,abs(across)));
+   float crest=exp(-edge*edge*1.7)*trail;
+   float pulse=sin(6.*edge-4.*time+froth.g*2.);
+   ripple+=strength*(side*sign(across)*pulse*crest+dir*front*sin(7.*bow-time*5.))*.91;
+   foam+=strength*(front+.83*crest)*clamp(.51+froth.r*2.6+ripple.x*.54,.02,1.);
+ }
  normal=normalize(normal+mat3(viewMatrix)*vec3(ripple.x,0.,ripple.y)*.24);`,
       )
       .replace(
@@ -2866,6 +3042,7 @@ water.onBeforeCompile = (s) => {
  float valid=step(.0001,dot(reflected,reflected));
  reflected=mix(vec3(.32,.46,.51),reflected,valid);
  outgoingLight=mix(outgoingLight,reflected*vec3(.8,.95,1.),.22+.66*fresnel)+reflectedLight.directSpecular*.48;
+ outgoingLight=mix(outgoingLight,vec3(.82,.98,1.),min(.92,foam));
  #include <opaque_fragment>`,
       );
 };
@@ -3345,12 +3522,7 @@ function routeHeading(u, p) {
   return angle;
 }
 function terrainBlocked(x, z, radius = 2.35) {
-  if (
-    max(abs(x), abs(z)) > extent - radius ||
-    inRiver(x, z) ||
-    (abs(z - river(x)) < 23 + radius && abs(x - crossing(x)) > 6)
-  )
-    return true;
+  if (max(abs(x), abs(z)) > extent - radius) return true;
   return nearbySolids(x, z, radius, (o) => {
     const dx = x - o.x,
       dz = z - o.z;
@@ -3636,23 +3808,6 @@ function vehicleContact(u, x, z, angle = u.angle) {
       nz: dx > dz ? 0 : -Math.sign(z),
       depth: max(dx, dz),
     };
-  if (abs(z) < 82) {
-    for (const w of [-a.w, a.w])
-      for (const l of [-a.l, a.l]) {
-        const px = x + w * a.c - l * a.s,
-          pz = z + w * a.s + l * a.c;
-        if (inRiver(px, pz)) {
-          const slope = river(px + 0.5) - river(px - 0.5),
-            sign = pz < river(px) ? -1 : 1;
-          return {
-            kind: 'water',
-            nx: (-sign * slope) / hypot(1, slope),
-            nz: sign / hypot(1, slope),
-            depth: 23 - abs(pz - river(px)),
-          };
-        }
-      }
-  }
   let hit = null;
   nearbySolids(x, z, a.r, (o) => {
     hit = o.w ? boxContact(a, o) : roundContact(a, o);
@@ -3682,7 +3837,6 @@ function turnVehicle(u, delta) {
 }
 const contactText = {
   boundary: '已到达战区边界',
-  water: '河道阻隔 · 请从桥梁通行',
   house: '碰到房屋',
   tree: '碰到树干',
   rail: '碰到桥栏',
@@ -3694,7 +3848,7 @@ const contactText = {
 };
 function impact(u, hit, speed) {
   if (!u.enemy) $('alert').textContent = contactText[hit.kind];
-  if (hit.kind === 'boundary' || hit.kind === 'water') return;
+  if (hit.kind === 'boundary') return;
   if (speed < 1.6 || clock < u.bumpUntil || distance(u, player) > 65) return;
   u.bumpUntil = clock + 0.38;
   const d = min(
@@ -4558,7 +4712,8 @@ const renderFrame = createFilmPass();
 'use strict';
 const player = tank(false),
   foes = Array.from({ length: 8 }, () => tank(true)),
-  units = [player, ...foes];
+  units = [player, ...foes],
+  wakes = units.map(() => new T.Vector4(0, 0, 0, 0));
 const keys = new Set(),
   rounds = [],
   particles = [];
@@ -4630,7 +4785,7 @@ function resetArmor(u) {
     showDamage(u, id, 0);
   }
 }
-function applyHit(u, id, collisionLoss = 0, notify = true, localPoint = null) {
+function applyHit(u, id, collisionLoss = 0, notify = true, localPoint = null, throughWater = false) {
   if (!u.hp) return;
   const zone = zones[id],
     before = u.wear[id];
@@ -4640,7 +4795,9 @@ function applyHit(u, id, collisionLoss = 0, notify = true, localPoint = null) {
     Math.max(
       1,
       Math.round(
-        collisionLoss ? collisionLoss * (1 - absorbed * 0.45) : (u.enemy ? 44 : 14) * (1 - absorbed),
+        collisionLoss
+          ? collisionLoss * (1 - absorbed * 0.45)
+          : (u.enemy ? 44 : 14) * (1 - absorbed) * (throughWater ? 0.5 : 1),
       ),
     ),
   );
@@ -4660,17 +4817,16 @@ function applyHit(u, id, collisionLoss = 0, notify = true, localPoint = null) {
     }
   if (!mobility(u)) u.speed = 0;
   if (!u.hp) wreckVehicle(u);
+  const prefix = collisionLoss ? '撞击 · ' : throughWater ? '水下命中 · ' : '';
   const state = stage === 3 ? zone.failure : ['', '轻损', '重损'][stage];
   if (u.enemy) {
     if (!notify) return;
-    $('feedback').textContent = u.hp
-      ? (collisionLoss ? '撞击 · ' : '') + zone.name + state + '  −' + lost
-      : '击毁 +1';
+    $('feedback').textContent = u.hp ? prefix + zone.name + state + '  −' + lost : '击毁 +1';
     noticeTime = clock + 1.35;
   } else {
     // Keep the exterior hidden while looking through the scope, even on taking damage.
     damage = 1;
-    $('warning').textContent = (collisionLoss ? '撞击 · ' : '') + zone.name + state + '　耐久 −' + lost;
+    $('warning').textContent = prefix + zone.name + state + '　耐久 −' + lost;
     warningUntil = clock + 2;
   }
 }
@@ -4788,6 +4944,7 @@ function reset() {
   for (let e of [...rounds, ...particles]) removeEffect(e);
   rounds.length = particles.length = 0;
   clearPrints();
+  for (const wake of wakes) wake.set(0, 0, 0, 0);
   resetFences();
   resetImpacts();
   resetDestruction();
@@ -4830,6 +4987,7 @@ function reset() {
       ramUntil: 0,
       bloom: 0,
       throttle: 0,
+      wakeTime: 0,
       reverseUntil: 0,
       stuck: 0,
       hp: 100,
@@ -5041,6 +5199,8 @@ function accelerate(u, target, dt) {
     u.speed = u.throttle = 0;
     return;
   }
+  const factor = wadingFactor(waterDepth(u.x, u.z));
+  target *= factor;
   const reversing = target * u.speed < 0;
   const slowing = reversing || abs(target) < abs(u.speed);
   if (reversing) target = 0;
@@ -5050,12 +5210,21 @@ function accelerate(u, target, dt) {
       ? 10
       : 6.8
     : power * (1.3 + 3.55 * u.throttle) * (1 - (0.36 * abs(u.speed)) / 13);
-  u.speed += clamp(target - u.speed, -dt * rate, dt * rate);
+  const response = slowing ? rate + (1 - factor) * 8 : rate * factor;
+  u.speed += clamp(target - u.speed, -dt * response, dt * response);
 }
 function drive(u, dt) {
   moveVehicle(u, u.speed * dt);
   updateTreads(u);
-  if (abs(u.speed) > 2 && Math.random() < dt * 12) {
+  if (waterDepth(u.x, u.z) > 0) {
+    if (u.hp && abs(u.speed) > 0.5 && distance(player, u) < 80) {
+      u.wakeTime -= dt;
+      if (u.wakeTime <= 0) {
+        u.wakeTime = 0.13;
+        bowSpray(u);
+      }
+    }
+  } else if (abs(u.speed) > 2 && Math.random() < dt * 12) {
     const p = new V(rand(-1.7, 1.7), 0.34, 2.55).applyMatrix4(u.body.matrixWorld);
     puff(p, 0xbfa783, 1.45, 0.68, 0.28);
   }
@@ -5067,7 +5236,10 @@ function steer(dt) {
   const key = (k) => Number(keys.has('Key' + k)),
     p = player;
   const movement = mobility(p);
-  const turn = turnVehicle(p, (key('D') - key('A')) * dt * 1.13 * movement);
+  const turn = turnVehicle(
+    p,
+    (key('D') - key('A')) * dt * 1.13 * movement * Math.sqrt(wadingFactor(waterDepth(p.x, p.z))),
+  );
   if (!scoped && clock - aimTime > 0.25) yaw += turn;
   if (!scoped && clock - aimTime > 1.1 && key('W') && !turn && abs(wrap(p.angle - yaw)) < 0.55)
     yaw += wrap(p.angle - yaw) * (1 - Math.exp(-1.45 * dt));
@@ -5185,7 +5357,14 @@ function enemyAI(u, dt, i) {
   const desired = follow ? u.course : u.bearing + (d < 26 ? 1.9 : 0.87) * orbit;
   const angleError = wrap(desired - u.angle);
   const backing = clock < u.reverseUntil;
-  const turn = backing ? 0 : turnVehicle(u, movement * clamp(angleError, -dt * 0.95, dt * 0.95));
+  const turn = backing
+    ? 0
+    : turnVehicle(
+        u,
+        movement *
+          Math.sqrt(wadingFactor(waterDepth(u.x, u.z))) *
+          clamp(angleError, -dt * 0.95, dt * 0.95),
+      );
   const cruise = d > 175 ? 6.8 : 3.3;
   const requestedSpeed =
     clock < 4
@@ -5336,7 +5515,7 @@ function puff(p, color, size, maxAge, opacity = 1, fire = false) {
 }
 function removeEffect(e) {
   scene.remove(e.m);
-  if (e.m.isSprite || e.ring) e.m.material.dispose();
+  if (e.m.isSprite || e.ring || e.crown) e.m.material.dispose();
 }
 const streakGeometry = new T.CylinderGeometry(0.018, 0.069, 1, 6).translate(0, 0.5, 0);
 const streakMaterial = new T.MeshBasicMaterial({
@@ -5428,7 +5607,7 @@ function advanceRound(r, dt) {
       }
     }
     function below(t) {
-      return p.y + dir.y * t <= max(waterY, ground(p.x + t * dir.x, p.z + t * dir.z));
+      return p.y + dir.y * t <= ground(p.x + t * dir.x, p.z + t * dir.z);
     }
     const land = below(d);
     if (land) {
@@ -5441,6 +5620,25 @@ function advanceRound(r, dt) {
       }
       d = hi;
     }
+    // Water is a crossing event, not a solid impact. Only inspect the
+    // segment up to the nearest surface, so a dry hit never produces spray
+    // from the continuation of its trajectory behind the target.
+    if (!r.throughWater && min(p.y, p.y + dir.y * d) <= waterY) {
+      const entry = p.y <= waterY ? 0 : (waterY - p.y) / dir.y;
+      const splash = p.clone().addScaledVector(dir, entry);
+      if (waterDepth(splash.x, splash.z) > 0) {
+        r.throughWater = true;
+        riverSplash(splash);
+        // Limit the otherwise invisible continuation to a short game range.
+        r.left = min(r.left, entry + 8);
+        if (r.trail) r.trail.visible = false;
+      }
+    }
+    if (d > r.left) {
+      p.addScaledVector(dir, r.left);
+      r.left = 0;
+      return true;
+    }
     p.addScaledVector(dir, d);
     r.left -= d;
     if (!land && !vehicle && !result.object) {
@@ -5448,7 +5646,8 @@ function advanceRound(r, dt) {
       continue;
     }
     if (!land) {
-      if (vehicle) applyHit(vehicle, zone, 0, true, vehicle.modules[zone].worldToLocal(p.clone()));
+      if (vehicle)
+        applyHit(vehicle, zone, 0, true, vehicle.modules[zone].worldToLocal(p.clone()), r.throughWater);
       else {
         const o = result.object;
         if (o.kind === 'house') damageHouse(o, p);
@@ -5462,18 +5661,33 @@ function advanceRound(r, dt) {
       }
     }
     const surface = land ? null : vehicle ? { kind: 'vehicle' } : result.object;
-    projectileBurst(p, dir, surface, hitNormal || result.normal);
-    if (vehicle && !land && !vehicle.hp) explode(p, true);
+    // The entry plume already describes the underwater impact. Avoid a
+    // second splash, fire sparks or excavating a crater in the riverbed.
+    if (!r.throughWater || p.y > waterY) projectileBurst(p, dir, surface, hitNormal || result.normal);
+    else boom(0.29);
+    if (vehicle && !land && !vehicle.hp) explode(p.y < waterY ? new V(p.x, waterY, p.z) : p, true);
     return true;
   }
-  if (r.trail) {
+  if (r.trail && !r.throughWater) {
     r.trail.visible = true;
     r.trail.scale.y = min(245 - r.left, r.velocity.length() * 0.034);
     r.trail.quaternion.setFromUnitVectors(upAxis, r.velocity.clone().normalize().negate());
   }
   return false;
 }
+function updateWakes(dt) {
+  for (const [i, u] of units.entries()) {
+    const wake = wakes[i];
+    const magnitude = u.hp ? clamp(u.speed / 5, -1, 1) * smooth(0, 0.44, waterDepth(u.x, u.z)) : 0;
+    const blend = 1 - Math.exp(-5 * dt);
+    wake.x = u.x;
+    wake.y = u.z;
+    wake.z += (magnitude * sin(u.angle) - wake.z) * blend;
+    wake.w += (-magnitude * cos(u.angle) - wake.w) * blend;
+  }
+}
 function effects(dt) {
+  updateWakes(dt);
   advanceTrees(dt);
   updateForest(camera.position);
   for (const u of units) smoke(u, dt);
@@ -5492,9 +5706,8 @@ function advanceVisuals(dt) {
       particles.splice(i, 1);
       continue;
     }
-    if (e.ring) {
-      e.m.scale.setScalar(0.28 + 5.4 * Math.sqrt(t));
-      e.m.material.opacity = 0.57 * (1 - t) ** 2;
+    if (e.ring || e.crown || e.drop) {
+      advanceWaterParticle(e, dt, t);
       continue;
     }
     if (e.dust) e.velocity.multiplyScalar(Math.exp(-0.94 * dt));
@@ -5517,7 +5730,7 @@ function advanceShots(dt) {
   for (let i = rounds.length - 1; i >= 0; i--) {
     const r = rounds[i];
     if (!advanceRound(r, dt)) {
-      puff(r.m.position, 0xffbb44, 0.8, 0.1, 1, true);
+      if (!r.throughWater) puff(r.m.position, 0xffbb44, 0.8, 0.1, 1, true);
       continue;
     }
     removeEffect(r);
@@ -5724,6 +5937,12 @@ function hud() {
   $('health').style.width = player.hp + '%';
   $('health').style.backgroundColor = player.hp > 30 ? '' : '#ff6044';
   $('speed').textContent = Math.round(abs(player.speed) * 3.6);
+  const depth = waterDepth(player.x, player.z);
+  $('ford').hidden = depth < 0.01;
+  if (depth >= 0.01) {
+    $('soundings').textContent = depth.toFixed(2) + ' m';
+    $('drag').textContent = '限速 ' + Math.round(wadingFactor(depth) * 100) + '%';
+  }
   armorHud();
   $('spread').setAttribute('transform', 'scale(' + (1 + (shotSpread(player) - 0.0016) * 17) + ')');
   $('reload').style.strokeDashoffset = (157.1 * player.wait) / cooldown;
@@ -5761,6 +5980,7 @@ function loop(now) {
   if (mode === 'victory' || mode === 'defeat') {
     if (particles.length || debris.length || sparks.length || movingTrees.size || falling.size) {
       advanceVisuals(dt);
+      updateWakes(dt);
       advanceTrees(dt);
       advanceFences(dt);
       updateForest(camera.position);

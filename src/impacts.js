@@ -367,7 +367,130 @@ function contactBurst(u, hit, speed, p) {
   if (u === player || hit.other === player) ride += min(0.04, speed * 0.003);
 }
 const rippleBand = new T.RingGeometry(0.93, 1, 112).rotateX(-pi / 2);
+// The hollow sheet rises first. Detached droplets follow separate arcs,
+// then the slower ripples and mist remain after the sheet has collapsed.
+function makeCrown() {
+  const geo = new T.CylinderGeometry(1, 0.58, 1, 160, 6, true);
+  const p = geo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i),
+      z = p.getZ(i),
+      a = atan2(z, x),
+      t = p.getY(i) + 0.5;
+    const rise = 0.81 + 0.11 * sin(11 * a) + 0.12 * cos(17 * a) + 0.09 * sin(39 * a);
+    const width = 1 + 0.08 * cos(7 * a) + 0.14 * t * sin(14 * a);
+    p.setXYZ(i, x * width, t * rise, z * width);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+const waterCrown = makeCrown(),
+  dropShape = new T.SphereGeometry(1, 8, 6);
+const dropFinish = new T.MeshStandardMaterial({
+  color: 0xe4faff,
+  roughness: 0.16,
+  envMapIntensity: 1.5,
+  emissive: 0x334e59,
+  transparent: true,
+  opacity: 0.83,
+  depthWrite: false,
+});
+function sprayDrop(p, v, size) {
+  const m = new T.Mesh(dropShape, dropFinish);
+  m.position.copy(p);
+  m.scale.setScalar(size);
+  scene.add(m);
+  particles.push({ m, velocity: v, size, age: 0, maxAge: 2.1, drop: true });
+}
+function bowSpray(u) {
+  const c = cos(u.angle),
+    s = sin(u.angle),
+    travel = Math.sign(u.speed);
+  const power = min(1, abs(u.speed) / 5);
+  for (const side of [-1, 1]) {
+    const point = new V(
+      u.x + side * 1.72 * c + travel * 3 * s,
+      waterY + 0.06,
+      u.z + side * 1.72 * s - travel * 3 * c,
+    );
+    if (!waterDepth(point.x, point.z)) continue;
+    for (let i = 0; i < 6; i++) {
+      const across = side * fxRandom(0.6, 2.6) * power;
+      const forward = travel * fxRandom(0.4, 2.1) * power;
+      sprayDrop(
+        point,
+        new V(c * across + s * forward, fxRandom(1.1, 3.35) * power, s * across - c * forward),
+        fxRandom(0.016, 0.052),
+      );
+    }
+  }
+}
+function advanceWaterParticle(e, dt, t) {
+  const m = e.m;
+  if (e.drop) {
+    e.velocity.y -= 13 * dt;
+    m.position.addScaledVector(e.velocity, dt);
+    if (m.position.y <= waterY) {
+      e.age = e.maxAge;
+      m.visible = false;
+      return;
+    }
+    m.quaternion.setFromUnitVectors(upAxis, temp.copy(e.velocity).normalize());
+    m.scale.set(e.size, e.size * (1 + 0.24 * e.velocity.length()), e.size);
+  } else if (e.crown) {
+    const width = 0.32 + 1.64 * Math.sqrt(t);
+    m.scale.set(width, 2.37 * sin(pi * Math.sqrt(t)), width);
+    e.ageUniform.value = t;
+    m.material.opacity = 0.79 * (1 - smooth(0.23, 1, t));
+  } else {
+    m.scale.setScalar(0.28 + 5.4 * Math.sqrt(t));
+    m.material.opacity = 0.48 * (1 - t) ** 2;
+  }
+}
 function riverSplash(p) {
+  const origin = new V(p.x, waterY + 0.025, p.z);
+  const sheet = new T.Mesh(
+    waterCrown,
+    new T.MeshStandardMaterial({
+      color: 0xd9f1f2,
+      alphaMap: cloudMap,
+      roughness: 0.24,
+      emissive: 0x27454f,
+      transparent: true,
+      opacity: 0.76,
+      depthWrite: false,
+      side: T.DoubleSide,
+    }),
+  );
+  // Tear the upper sheet into narrow streams with the same noise field
+  // as the mist. Scrolling the field breaks up its outline as it falls.
+  const ageUniform = { value: 0 };
+  sheet.material.onBeforeCompile = (shader) => {
+    shader.uniforms.splashAge = ageUniform;
+    shader.fragmentShader =
+      'uniform float splashAge;\n' +
+      shader.fragmentShader.replace(
+        '#include <alphamap_fragment>',
+        `
+      vec2 flowUV=vAlphaMapUv*vec2(11.,.83)-vec2(0.,splashAge*.53);
+      vec2 foam=texture2D(alphaMap,flowUV).rg;
+      float bubbles=texture2D(alphaMap,flowUV*vec2(1.72,4.2)).r;
+      float rim=foam.r*.74+bubbles*.48+foam.g*.32;
+      diffuseColor.a*=smoothstep(.09,.52,rim-vAlphaMapUv.y*.69-.14*splashAge);
+      diffuseColor.a*=1.-smoothstep(.77,1.,vAlphaMapUv.y);
+      diffuseColor.rgb*=.6+.98*bubbles;`,
+      );
+  };
+  sheet.position.copy(origin);
+  sheet.scale.set(0.28, 0.05, 0.28);
+  scene.add(sheet);
+  particles.push({ m: sheet, crown: true, ageUniform, age: 0, maxAge: 0.7 });
+  for (let i = 0; i < 182; i++) {
+    const a = i * 2.4,
+      speed = fxRandom(1.1, 6.8);
+    const v = new V(cos(a) * speed, fxRandom(4, 14) - speed * 0.51, sin(a) * speed);
+    sprayDrop(origin, v, fxRandom(0.009, 0.043));
+  }
   for (let i = 0; i < 3; i++) {
     const m = new T.Mesh(
       rippleBand,
@@ -383,9 +506,9 @@ function riverSplash(p) {
     scene.add(m);
     particles.push({ m, ring: true, age: 0, maxAge: 1.45 + i * 0.58 });
   }
-  dustCloud(p, 0xc1e8ea, 12, 1.56);
+  dustCloud(origin, 0xe0f4f6, 12, 1.56);
   for (const e of particles.slice(-12)) {
-    e.velocity.y *= 3;
+    e.velocity.y *= 2.35;
     e.maxAge *= 0.72;
   }
 }
@@ -397,7 +520,7 @@ function projectileBurst(p, dir, object, normal) {
       burstSparks(p, upAxis, 36, 9);
       ejectChips(p, upAxis, 12, 'rock', 4);
       dustCloud(p, 0x96877b, 5, 1.45);
-    } else if (terrainHeight(p.x, p.z) <= waterY) {
+    } else if (waterDepth(p.x, p.z) > 0) {
       riverSplash(p);
     } else {
       excavate(p);

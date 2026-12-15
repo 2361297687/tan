@@ -1,7 +1,8 @@
 'use strict';
 const player = tank(false),
   foes = Array.from({ length: 8 }, () => tank(true)),
-  units = [player, ...foes];
+  units = [player, ...foes],
+  wakes = units.map(() => new T.Vector4(0, 0, 0, 0));
 const keys = new Set(),
   rounds = [],
   particles = [];
@@ -73,7 +74,7 @@ function resetArmor(u) {
     showDamage(u, id, 0);
   }
 }
-function applyHit(u, id, collisionLoss = 0, notify = true, localPoint = null) {
+function applyHit(u, id, collisionLoss = 0, notify = true, localPoint = null, throughWater = false) {
   if (!u.hp) return;
   const zone = zones[id],
     before = u.wear[id];
@@ -83,7 +84,9 @@ function applyHit(u, id, collisionLoss = 0, notify = true, localPoint = null) {
     Math.max(
       1,
       Math.round(
-        collisionLoss ? collisionLoss * (1 - absorbed * 0.45) : (u.enemy ? 44 : 14) * (1 - absorbed),
+        collisionLoss
+          ? collisionLoss * (1 - absorbed * 0.45)
+          : (u.enemy ? 44 : 14) * (1 - absorbed) * (throughWater ? 0.5 : 1),
       ),
     ),
   );
@@ -103,17 +106,16 @@ function applyHit(u, id, collisionLoss = 0, notify = true, localPoint = null) {
     }
   if (!mobility(u)) u.speed = 0;
   if (!u.hp) wreckVehicle(u);
+  const prefix = collisionLoss ? '撞击 · ' : throughWater ? '水下命中 · ' : '';
   const state = stage === 3 ? zone.failure : ['', '轻损', '重损'][stage];
   if (u.enemy) {
     if (!notify) return;
-    $('feedback').textContent = u.hp
-      ? (collisionLoss ? '撞击 · ' : '') + zone.name + state + '  −' + lost
-      : '击毁 +1';
+    $('feedback').textContent = u.hp ? prefix + zone.name + state + '  −' + lost : '击毁 +1';
     noticeTime = clock + 1.35;
   } else {
     // Keep the exterior hidden while looking through the scope, even on taking damage.
     damage = 1;
-    $('warning').textContent = (collisionLoss ? '撞击 · ' : '') + zone.name + state + '　耐久 −' + lost;
+    $('warning').textContent = prefix + zone.name + state + '　耐久 −' + lost;
     warningUntil = clock + 2;
   }
 }
@@ -231,6 +233,7 @@ function reset() {
   for (let e of [...rounds, ...particles]) removeEffect(e);
   rounds.length = particles.length = 0;
   clearPrints();
+  for (const wake of wakes) wake.set(0, 0, 0, 0);
   resetFences();
   resetImpacts();
   resetDestruction();
@@ -273,6 +276,7 @@ function reset() {
       ramUntil: 0,
       bloom: 0,
       throttle: 0,
+      wakeTime: 0,
       reverseUntil: 0,
       stuck: 0,
       hp: 100,
@@ -484,6 +488,8 @@ function accelerate(u, target, dt) {
     u.speed = u.throttle = 0;
     return;
   }
+  const factor = wadingFactor(waterDepth(u.x, u.z));
+  target *= factor;
   const reversing = target * u.speed < 0;
   const slowing = reversing || abs(target) < abs(u.speed);
   if (reversing) target = 0;
@@ -493,12 +499,21 @@ function accelerate(u, target, dt) {
       ? 10
       : 6.8
     : power * (1.3 + 3.55 * u.throttle) * (1 - (0.36 * abs(u.speed)) / 13);
-  u.speed += clamp(target - u.speed, -dt * rate, dt * rate);
+  const response = slowing ? rate + (1 - factor) * 8 : rate * factor;
+  u.speed += clamp(target - u.speed, -dt * response, dt * response);
 }
 function drive(u, dt) {
   moveVehicle(u, u.speed * dt);
   updateTreads(u);
-  if (abs(u.speed) > 2 && Math.random() < dt * 12) {
+  if (waterDepth(u.x, u.z) > 0) {
+    if (u.hp && abs(u.speed) > 0.5 && distance(player, u) < 80) {
+      u.wakeTime -= dt;
+      if (u.wakeTime <= 0) {
+        u.wakeTime = 0.13;
+        bowSpray(u);
+      }
+    }
+  } else if (abs(u.speed) > 2 && Math.random() < dt * 12) {
     const p = new V(rand(-1.7, 1.7), 0.34, 2.55).applyMatrix4(u.body.matrixWorld);
     puff(p, 0xbfa783, 1.45, 0.68, 0.28);
   }
@@ -510,7 +525,10 @@ function steer(dt) {
   const key = (k) => Number(keys.has('Key' + k)),
     p = player;
   const movement = mobility(p);
-  const turn = turnVehicle(p, (key('D') - key('A')) * dt * 1.13 * movement);
+  const turn = turnVehicle(
+    p,
+    (key('D') - key('A')) * dt * 1.13 * movement * Math.sqrt(wadingFactor(waterDepth(p.x, p.z))),
+  );
   if (!scoped && clock - aimTime > 0.25) yaw += turn;
   if (!scoped && clock - aimTime > 1.1 && key('W') && !turn && abs(wrap(p.angle - yaw)) < 0.55)
     yaw += wrap(p.angle - yaw) * (1 - Math.exp(-1.45 * dt));
@@ -628,7 +646,14 @@ function enemyAI(u, dt, i) {
   const desired = follow ? u.course : u.bearing + (d < 26 ? 1.9 : 0.87) * orbit;
   const angleError = wrap(desired - u.angle);
   const backing = clock < u.reverseUntil;
-  const turn = backing ? 0 : turnVehicle(u, movement * clamp(angleError, -dt * 0.95, dt * 0.95));
+  const turn = backing
+    ? 0
+    : turnVehicle(
+        u,
+        movement *
+          Math.sqrt(wadingFactor(waterDepth(u.x, u.z))) *
+          clamp(angleError, -dt * 0.95, dt * 0.95),
+      );
   const cruise = d > 175 ? 6.8 : 3.3;
   const requestedSpeed =
     clock < 4
@@ -779,7 +804,7 @@ function puff(p, color, size, maxAge, opacity = 1, fire = false) {
 }
 function removeEffect(e) {
   scene.remove(e.m);
-  if (e.m.isSprite || e.ring) e.m.material.dispose();
+  if (e.m.isSprite || e.ring || e.crown) e.m.material.dispose();
 }
 const streakGeometry = new T.CylinderGeometry(0.018, 0.069, 1, 6).translate(0, 0.5, 0);
 const streakMaterial = new T.MeshBasicMaterial({
@@ -871,7 +896,7 @@ function advanceRound(r, dt) {
       }
     }
     function below(t) {
-      return p.y + dir.y * t <= max(waterY, ground(p.x + t * dir.x, p.z + t * dir.z));
+      return p.y + dir.y * t <= ground(p.x + t * dir.x, p.z + t * dir.z);
     }
     const land = below(d);
     if (land) {
@@ -884,6 +909,25 @@ function advanceRound(r, dt) {
       }
       d = hi;
     }
+    // Water is a crossing event, not a solid impact. Only inspect the
+    // segment up to the nearest surface, so a dry hit never produces spray
+    // from the continuation of its trajectory behind the target.
+    if (!r.throughWater && min(p.y, p.y + dir.y * d) <= waterY) {
+      const entry = p.y <= waterY ? 0 : (waterY - p.y) / dir.y;
+      const splash = p.clone().addScaledVector(dir, entry);
+      if (waterDepth(splash.x, splash.z) > 0) {
+        r.throughWater = true;
+        riverSplash(splash);
+        // Limit the otherwise invisible continuation to a short game range.
+        r.left = min(r.left, entry + 8);
+        if (r.trail) r.trail.visible = false;
+      }
+    }
+    if (d > r.left) {
+      p.addScaledVector(dir, r.left);
+      r.left = 0;
+      return true;
+    }
     p.addScaledVector(dir, d);
     r.left -= d;
     if (!land && !vehicle && !result.object) {
@@ -891,7 +935,8 @@ function advanceRound(r, dt) {
       continue;
     }
     if (!land) {
-      if (vehicle) applyHit(vehicle, zone, 0, true, vehicle.modules[zone].worldToLocal(p.clone()));
+      if (vehicle)
+        applyHit(vehicle, zone, 0, true, vehicle.modules[zone].worldToLocal(p.clone()), r.throughWater);
       else {
         const o = result.object;
         if (o.kind === 'house') damageHouse(o, p);
@@ -905,18 +950,33 @@ function advanceRound(r, dt) {
       }
     }
     const surface = land ? null : vehicle ? { kind: 'vehicle' } : result.object;
-    projectileBurst(p, dir, surface, hitNormal || result.normal);
-    if (vehicle && !land && !vehicle.hp) explode(p, true);
+    // The entry plume already describes the underwater impact. Avoid a
+    // second splash, fire sparks or excavating a crater in the riverbed.
+    if (!r.throughWater || p.y > waterY) projectileBurst(p, dir, surface, hitNormal || result.normal);
+    else boom(0.29);
+    if (vehicle && !land && !vehicle.hp) explode(p.y < waterY ? new V(p.x, waterY, p.z) : p, true);
     return true;
   }
-  if (r.trail) {
+  if (r.trail && !r.throughWater) {
     r.trail.visible = true;
     r.trail.scale.y = min(245 - r.left, r.velocity.length() * 0.034);
     r.trail.quaternion.setFromUnitVectors(upAxis, r.velocity.clone().normalize().negate());
   }
   return false;
 }
+function updateWakes(dt) {
+  for (const [i, u] of units.entries()) {
+    const wake = wakes[i];
+    const magnitude = u.hp ? clamp(u.speed / 5, -1, 1) * smooth(0, 0.44, waterDepth(u.x, u.z)) : 0;
+    const blend = 1 - Math.exp(-5 * dt);
+    wake.x = u.x;
+    wake.y = u.z;
+    wake.z += (magnitude * sin(u.angle) - wake.z) * blend;
+    wake.w += (-magnitude * cos(u.angle) - wake.w) * blend;
+  }
+}
 function effects(dt) {
+  updateWakes(dt);
   advanceTrees(dt);
   updateForest(camera.position);
   for (const u of units) smoke(u, dt);
@@ -935,9 +995,8 @@ function advanceVisuals(dt) {
       particles.splice(i, 1);
       continue;
     }
-    if (e.ring) {
-      e.m.scale.setScalar(0.28 + 5.4 * Math.sqrt(t));
-      e.m.material.opacity = 0.57 * (1 - t) ** 2;
+    if (e.ring || e.crown || e.drop) {
+      advanceWaterParticle(e, dt, t);
       continue;
     }
     if (e.dust) e.velocity.multiplyScalar(Math.exp(-0.94 * dt));
@@ -960,7 +1019,7 @@ function advanceShots(dt) {
   for (let i = rounds.length - 1; i >= 0; i--) {
     const r = rounds[i];
     if (!advanceRound(r, dt)) {
-      puff(r.m.position, 0xffbb44, 0.8, 0.1, 1, true);
+      if (!r.throughWater) puff(r.m.position, 0xffbb44, 0.8, 0.1, 1, true);
       continue;
     }
     removeEffect(r);
@@ -1167,6 +1226,12 @@ function hud() {
   $('health').style.width = player.hp + '%';
   $('health').style.backgroundColor = player.hp > 30 ? '' : '#ff6044';
   $('speed').textContent = Math.round(abs(player.speed) * 3.6);
+  const depth = waterDepth(player.x, player.z);
+  $('ford').hidden = depth < 0.01;
+  if (depth >= 0.01) {
+    $('soundings').textContent = depth.toFixed(2) + ' m';
+    $('drag').textContent = '限速 ' + Math.round(wadingFactor(depth) * 100) + '%';
+  }
   armorHud();
   $('spread').setAttribute('transform', 'scale(' + (1 + (shotSpread(player) - 0.0016) * 17) + ')');
   $('reload').style.strokeDashoffset = (157.1 * player.wait) / cooldown;
@@ -1204,6 +1269,7 @@ function loop(now) {
   if (mode === 'victory' || mode === 'defeat') {
     if (particles.length || debris.length || sparks.length || movingTrees.size || falling.size) {
       advanceVisuals(dt);
+      updateWakes(dt);
       advanceTrees(dt);
       advanceFences(dt);
       updateForest(camera.position);

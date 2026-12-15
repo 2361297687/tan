@@ -227,23 +227,6 @@ function vehicleContact(u, x, z, angle = u.angle) {
       nz: dx > dz ? 0 : -Math.sign(z),
       depth: max(dx, dz),
     };
-  if (abs(z) < 82) {
-    for (const w of [-a.w, a.w])
-      for (const l of [-a.l, a.l]) {
-        const px = x + w * a.c - l * a.s,
-          pz = z + w * a.s + l * a.c;
-        if (inRiver(px, pz)) {
-          const slope = river(px + 0.5) - river(px - 0.5),
-            sign = pz < river(px) ? -1 : 1;
-          return {
-            kind: 'water',
-            nx: (-sign * slope) / hypot(1, slope),
-            nz: sign / hypot(1, slope),
-            depth: 23 - abs(pz - river(px)),
-          };
-        }
-      }
-  }
   let hit = null;
   nearbySolids(x, z, a.r, (o) => {
     hit = o.w ? boxContact(a, o) : roundContact(a, o);
@@ -273,7 +256,6 @@ function turnVehicle(u, delta) {
 }
 const contactText = {
   boundary: '已到达战区边界',
-  water: '河道阻隔 · 请从桥梁通行',
   house: '碰到房屋',
   tree: '碰到树干',
   rail: '碰到桥栏',
@@ -285,7 +267,7 @@ const contactText = {
 };
 function impact(u, hit, speed) {
   if (!u.enemy) $('alert').textContent = contactText[hit.kind];
-  if (hit.kind === 'boundary' || hit.kind === 'water') return;
+  if (hit.kind === 'boundary') return;
   if (speed < 1.6 || clock < u.bumpUntil || distance(u, player) > 65) return;
   u.bumpUntil = clock + 0.38;
   const d = min(

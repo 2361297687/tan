@@ -2,6 +2,8 @@
 // All positions, roads, water crossings and both maps share the same metre grid.
 const extent = 1000,
   tileSize = 100,
+  waterY = -0.55,
+  channelDepth = 1.35,
   bridgeXs = [-720, -360, 0, 360, 720];
 const smooth = (a, b, t) => {
   const v = clamp((t - a) / (b - a), 0, 1);
@@ -18,7 +20,12 @@ function roadDistance(x, z) {
 }
 function terrainHeight(x, z) {
   const bank = abs(z - river(x));
-  if (bank < 27) return -4.5 + 6 * smooth(11, 27, bank);
+  // A shallow channel and a rounded bank meet the dry plain at y=1.5.
+  // The deck has its own elevation and never pulls the riverbed upwards.
+  if (bank < 27) {
+    const bed = waterY - channelDepth + 0.85 * smooth(5, 21, bank);
+    return bed + (1.5 - bed) * smooth(17, 27, bank);
+  }
   const ridge =
     12 + 6 * sin(0.008 * x + 0.014 * z) + 5 * cos(0.012 * z - 0.016 * x) + 3 * sin(0.024 * x + 0.02 * z);
   const hills = max(0, ridge) * smooth(35, 200, bank);
@@ -39,9 +46,11 @@ function ground(x, z) {
 function outOfBounds(x, z) {
   return max(abs(x), abs(z)) > extent;
 }
-function inRiver(x, z) {
-  if (abs(z) < 28 && abs(x - crossing(x)) <= 6.97) return false;
-  return abs(z - river(x)) < 23;
+function waterDepth(x, z) {
+  return max(0, waterY - ground(x, z));
+}
+function wadingFactor(depth) {
+  return 1 - 0.57 * smooth(0, channelDepth, depth);
 }
 function forestDensity(x, z) {
   return clamp(
@@ -514,8 +523,7 @@ function approachModel() {
   return g;
 }
 const approachAsset = approachModel();
-const waterY = -0.55,
-  riverMap = { value: null },
+const riverMap = { value: null },
   riverMatrix = { value: new T.Matrix4() };
 const water = new T.MeshPhongMaterial({
   color: 0x234b50,
@@ -526,6 +534,7 @@ const water = new T.MeshPhongMaterial({
 const waterTime = { value: 0 };
 water.onBeforeCompile = (s) => {
   s.uniforms.waves = { value: grit };
+  s.uniforms.wakes = { value: wakes };
   s.uniforms.time = waterTime;
   s.uniforms.riverMap = riverMap;
   s.uniforms.riverMatrix = riverMatrix;
@@ -538,6 +547,7 @@ water.onBeforeCompile = (s) => {
  flow=(modelMatrix*vec4(position,1.)).xz;`,
     );
   s.fragmentShader =
+    `uniform vec4 wakes[${wakes.length}];` +
     'uniform sampler2D waves,riverMap; uniform mat4 riverMatrix; uniform float time; varying vec2 flow;\n' +
     s.fragmentShader
       .replace(
@@ -546,6 +556,27 @@ water.onBeforeCompile = (s) => {
  vec2 ripple=texture2D(waves,flow*vec2(.026,.08)+vec2(time*.015,0.)).rg+
  texture2D(waves,flow*vec2(.08,.034)-time*.009).rg-1.;
  ripple+=.43*(texture2D(waves,flow*vec2(.21,.48)+vec2(.013,-.027)*time).rg-.5);
+ // Wake direction follows travel, including reverse. The bow pushes a
+ // curved ridge outwards and the two track streams fan out behind it.
+ float foam=0.;
+ vec2 froth=texture2D(waves,flow*.56+vec2(time*.07,0.)).rg-.5;
+ for(int i=0;i<${wakes.length};i++){
+   vec4 wake=wakes[i];
+   float strength=length(wake.zw);
+   vec2 offset=flow-wake.xy;
+   if(strength<.01 || dot(offset,offset)>196.) continue;
+   vec2 dir=wake.zw/strength, side=vec2(-dir.y,dir.x);
+   float along=dot(offset,dir);
+   float across=dot(offset,side);
+   float edge=abs(across)-1.86-.28*max(0.,2.-along);
+   float bow=along-3.38+.16*across*across;
+   float trail=smoothstep(-13.,-1.,along)*(1.-smoothstep(1.,3.3,along));
+   float front=exp(-bow*bow*2.1)*(1.-smoothstep(1.5,3.4,abs(across)));
+   float crest=exp(-edge*edge*1.7)*trail;
+   float pulse=sin(6.*edge-4.*time+froth.g*2.);
+   ripple+=strength*(side*sign(across)*pulse*crest+dir*front*sin(7.*bow-time*5.))*.91;
+   foam+=strength*(front+.83*crest)*clamp(.51+froth.r*2.6+ripple.x*.54,.02,1.);
+ }
  normal=normalize(normal+mat3(viewMatrix)*vec3(ripple.x,0.,ripple.y)*.24);`,
       )
       .replace(
@@ -558,6 +589,7 @@ water.onBeforeCompile = (s) => {
  float valid=step(.0001,dot(reflected,reflected));
  reflected=mix(vec3(.32,.46,.51),reflected,valid);
  outgoingLight=mix(outgoingLight,reflected*vec3(.8,.95,1.),.22+.66*fresnel)+reflectedLight.directSpecular*.48;
+ outgoingLight=mix(outgoingLight,vec3(.82,.98,1.),min(.92,foam));
  #include <opaque_fragment>`,
       );
 };
@@ -1037,12 +1069,7 @@ function routeHeading(u, p) {
   return angle;
 }
 function terrainBlocked(x, z, radius = 2.35) {
-  if (
-    max(abs(x), abs(z)) > extent - radius ||
-    inRiver(x, z) ||
-    (abs(z - river(x)) < 23 + radius && abs(x - crossing(x)) > 6)
-  )
-    return true;
+  if (max(abs(x), abs(z)) > extent - radius) return true;
   return nearbySolids(x, z, radius, (o) => {
     const dx = x - o.x,
       dz = z - o.z;
