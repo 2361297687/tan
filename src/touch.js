@@ -2,7 +2,15 @@
 
 // Each contact owns the control it started on, even when it moves over another button.
 const pad = (() => {
-  const state = { drive: 0, turn: 0, repair: false, cancel };
+  const state = {
+    drive: 0,
+    turn: 0,
+    repair: false,
+    cancel,
+    get engaged() {
+      return fingers.size > 0 || !!state.turn || !!state.drive;
+    },
+  };
   const fingers = new Map();
   const stick = $('stick');
   const knob = $('knob');
@@ -33,6 +41,7 @@ const pad = (() => {
     if (control === world && e.pointerType === 'mouse') return;
     if (mode !== 'play' || !$('atlas').hidden) return;
     e.preventDefault();
+    edgePan = 0;
     if (fingers.has(control)) return;
     const point = { id: e.pointerId, x: e.clientX, y: e.clientY };
     fingers.set(control, point);

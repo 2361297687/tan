@@ -1,7 +1,17 @@
 'use strict';
 // Horizontal footprints use a right axis (c,s) and a rearward axis (-s,c).
 const hullWidth = 2.11,
-  hullLength = 3.53;
+  hullLength = 3.53,
+  impactThreshold = 6, // normal closing speed, m/s
+  clearance = 0.6,
+  vaultHeight = 1.5,
+  maxGrade = Math.tan((32 * pi) / 180),
+  gravity = 12;
+function gradeAt(x, z, dx, dz, sample = ground) {
+  // Front and rear track contact patches, five metres apart.
+  return (sample(x + dx * 2.5, z + dz * 2.5) - sample(x - dx * 2.5, z - dz * 2.5)) / 5;
+}
+
 function footprint(x, z, angle, w, l, kind) {
   return { x, z, c: cos(angle), s: sin(angle), w, l, kind, r: hypot(w, l) };
 }
@@ -42,7 +52,16 @@ function indexShore() {
         dummy.updateMatrix();
         const matrix = dummy.matrix.clone();
         stones.push([matrix]);
-        register({ kind: 'rock', x: px, z: pz, r: r * 1.26, h: y + r * 0.88, matrix, loose: r < 0.68 });
+        register({
+          kind: 'rock',
+          x: px,
+          z: pz,
+          r: r * 1.26,
+          h: y + r * 0.88,
+          rise: r * 0.88,
+          matrix,
+          loose: r < 0.68,
+        });
       }
       if (stones.length) shoreStones.set(tileKey(ix, iz), stones);
     }
@@ -55,7 +74,16 @@ function indexLandObjects() {
       dummy.scale.set(o.r * 1.18, o.r * (o.ice ? 2.24 : 0.91), o.r);
       dummy.updateMatrix();
       o.matrix = dummy.matrix.clone();
-      register({ ...o, r: o.r * 1.06 });
+      // Use the exposed height of the scaled mesh, including its buried base.
+      const vertices = rocks[0].attributes.position,
+        m = o.matrix.elements;
+      let rise = 0;
+      for (let i = 0; i < vertices.count; i++)
+        rise = max(
+          rise,
+          vertices.getX(i) * m[1] + vertices.getY(i) * m[5] + vertices.getZ(i) * m[9] - 0.22,
+        );
+      register({ ...o, rise, r: o.r * 1.06 });
     } else {
       o.collider = {
         ...footprint(o.x, o.z, -o.angle, 5.1, 3.62, 'house'),
@@ -227,18 +255,7 @@ function roundContact(a, b) {
     kind: b.kind,
   };
 }
-function vehicleContact(u, x, z, angle = u.angle) {
-  if (chapter === 2 && steepIce(x, z, hullLength)) return iceWall(x, z);
-  if (chapter === 1) {
-    const r = hypot(x, z);
-    if (r < peakLimit + hullLength)
-      return {
-        kind: 'slope',
-        nx: x / max(r, 0.01),
-        nz: z / max(r, 0.01),
-        depth: peakLimit + hullLength - r,
-      };
-  }
+function vehicleContact(u, x, z, angle = u.angle, driving = false) {
   const a = vehicleBox(u, x, z, angle);
   const dx = abs(x) + a.w * abs(a.c) + a.l * abs(a.s) - extent,
     dz = abs(z) + a.w * abs(a.s) + a.l * abs(a.c) - extent;
@@ -251,6 +268,7 @@ function vehicleContact(u, x, z, angle = u.angle) {
     };
   let hit = null;
   nearbySolids(x, z, a.r, (o) => {
+    if (driving && o.kind === 'rock' && (o.rise <= clearance || u.crossings.has(o))) return;
     hit = o.w ? boxContact(a, o) : roundContact(a, o);
     if (hit) hit.object = o;
     return hit;
@@ -271,7 +289,7 @@ function turnVehicle(u, delta) {
     before = u.angle;
   for (let i = 0; i < steps; i++) {
     const next = u.angle + delta / steps;
-    if (vehicleContact(u, u.x, u.z, next)) break;
+    if (vehicleContact(u, u.x, u.z, next, true)) break;
     u.angle = next;
   }
   return u.angle - before;
@@ -301,27 +319,101 @@ function impact(u, hit, speed) {
   const point = new V(u.x - hit.nx * d, ground(u.x, u.z) + 0.7, u.z - hit.nz * d);
   contactBurst(u, hit, speed, point);
 }
+// Keep the rock passable until the entire hull has cleared it, including
+// when the driver stops, reverses or turns halfway through the crossing.
+function beginVault(u, rock, speed) {
+  if (rock.rise > vaultHeight || speed < 7 + 5 * (rock.rise - clearance)) return false;
+  u.crossings.add(rock);
+  if (!u.airborne) {
+    u.liftSpeed = Math.sqrt(2 * gravity * (rock.rise + 0.15 + 0.04 * (speed - 7)));
+    u.nose = Math.sign(u.speed) * (0.11 + 0.07 * rock.rise);
+  }
+  return true;
+}
+function suspension(u, dt) {
+  const c = cos(u.angle),
+    s = sin(u.angle);
+  let front = 0,
+    rear = 0;
+  for (const o of u.crossings)
+    if (
+      abs((o.x - u.x) * c + (o.z - u.z) * s) > hullWidth + o.r + 0.25 ||
+      abs((o.x - u.x) * s - (o.z - u.z) * c) > hullLength + o.r + 0.25
+    )
+      u.crossings.delete(o);
+  // A rounded contact patch at either end lets the nose climb first and
+  // the tail settle last. Maxima also deduplicate stones spanning grid cells.
+  nearbySolids(
+    u.x,
+    u.z,
+    4.5,
+    (o) => {
+      if (o.kind !== 'rock' || (o.rise > clearance && !u.crossings.has(o))) return;
+      const dx = o.x - u.x,
+        dz = o.z - u.z;
+      const side = abs(dx * c + dz * s);
+      if (side >= hullWidth + o.r) return;
+      const along = dx * s - dz * c;
+      const h = o.rise * (1 - smooth(hullWidth - 0.45, hullWidth + o.r, side));
+      const span = hullLength + o.r - 1.55;
+      front = max(front, h * (1 - smooth(o.r * 0.35, span, abs(along - 1.55))));
+      rear = max(rear, h * (1 - smooth(o.r * 0.35, span, abs(along + 1.55))));
+    },
+    true,
+  );
+  const support = (front + rear) * 0.5;
+  const wasAirborne = u.airborne;
+  if (wasAirborne || u.liftSpeed > 0) {
+    u.lift += u.liftSpeed * dt - 0.5 * gravity * dt * dt;
+    u.liftSpeed -= gravity * dt;
+    // The first upward step can be smaller than the suspension travel.
+    // Land only on the descending branch of the jump.
+    u.airborne = u.liftSpeed > 0 || u.lift > support;
+  }
+  if (!u.airborne) {
+    u.lift = support;
+    u.liftSpeed = 0;
+    if (wasAirborne) u.nose = -0.065 * Math.sign(u.speed);
+  }
+  const tilt = u.airborne ? -0.08 * Math.sign(u.speed) : Math.atan2(front - rear, 4.2);
+  u.nose += (tilt - u.nose) * (1 - Math.exp(-(u.airborne ? 2.6 : 13) * dt));
+}
 function moveVehicle(u, travel) {
+  u.slip = 0;
   if (!travel) return;
   const steps = Math.ceil(abs(travel) / 0.24);
   let vx = (sin(u.angle) * travel) / steps,
     vz = (-cos(u.angle) * travel) / steps;
+  const dx = sin(u.angle) * Math.sign(travel),
+    dz = -cos(u.angle) * Math.sign(travel);
+  function contact(x, z) {
+    const grade = gradeAt(x, z, dx, dz);
+    // Allow a retreat down the slope, but don't drive over a cliff lip.
+    if (grade > maxGrade || (grade < -maxGrade && grade < gradeAt(u.x, u.z, dx, dz)))
+      return { kind: 'slope' };
+    return vehicleContact(u, x, z, u.angle, true);
+  }
   for (let i = 0; i < steps; i++) {
-    let hit = vehicleContact(u, u.x + vx, u.z + vz);
-    while (hit && (hit.kind === 'fence' || hit.kind === 'tree')) {
+    let hit = contact(u.x + vx, u.z + vz);
+    while (hit && hit.kind !== 'slope') {
       const speed = abs((u.speed * (vx * hit.nx + vz * hit.nz)) / hypot(vx, vz));
-      const tree = hit.kind === 'tree';
-      if (speed < (tree ? 3.6 + hit.object.r * 4 : 1.65)) break;
-      if (tree) topple(hit.object, vx, vz);
-      else knockPanel(hit.object, vx);
-      impact(u, hit, speed);
-      if (tree) ram(u, hit, speed);
-      if (!u.hp || !mobility(u)) break;
-      const factor = tree ? 0.58 : 0.9;
+      let factor;
+      if (hit.kind === 'rock' && beginVault(u, hit.object, speed)) {
+        factor = 0.84;
+      } else if (hit.kind === 'fence' || hit.kind === 'tree') {
+        const tree = hit.kind === 'tree';
+        if (speed <= impactThreshold || (tree && speed < 3.6 + hit.object.r * 4)) break;
+        if (tree) topple(hit.object, vx, vz);
+        else knockPanel(hit.object, vx);
+        impact(u, hit, speed);
+        if (tree) ram(u, hit, speed);
+        if (!u.hp || !mobility(u)) break;
+        factor = tree ? 0.58 : 0.9;
+      } else break;
       u.speed *= factor;
       vx *= factor;
       vz *= factor;
-      hit = vehicleContact(u, u.x + vx, u.z + vz);
+      hit = contact(u.x + vx, u.z + vz);
     }
     if (!u.hp || !mobility(u)) break;
     if (hit) {
@@ -330,18 +422,24 @@ function moveVehicle(u, travel) {
         hi = 1;
       for (let j = 0; j < 8; j++) {
         const t = (lo + hi) * 0.5;
-        if (vehicleContact(u, u.x + vx * t, u.z + vz * t)) hi = t;
+        if (contact(u.x + vx * t, u.z + vz * t)) hi = t;
         else lo = t;
       }
       u.x += vx * lo;
       u.z += vz * lo;
+      if (hit.kind === 'slope') {
+        u.speed = 0;
+        u.slip = Math.sign(travel) * u.throttle;
+        if (!u.enemy) $('alert').textContent = contactText.slope;
+        break;
+      }
       const dot = vx * hit.nx + vz * hit.nz,
         normalSpeed = abs(dot) / hypot(vx, vz);
       const speed = normalSpeed * abs(u.speed);
       const closing = closingSpeed(hit, speed);
       impact(u, hit, closing);
       ram(u, hit, speed);
-      if (hit.kind === 'house' && speed >= 4.1 && clock >= u.wallUntil) {
+      if (hit.kind === 'house' && speed > impactThreshold && clock >= u.wallUntil) {
         u.wallUntil = clock + 0.6;
         const wall = hit.object;
         damageHouse(wall, new V(u.x - hit.nx * 3, ground(u.x, u.z) + 1, u.z - hit.nz * 3));
@@ -360,7 +458,7 @@ function moveVehicle(u, travel) {
       vz -= dot * hit.nz;
       const x = u.x + vx * (1 - lo),
         z = u.z + vz * (1 - lo);
-      if (vehicleContact(u, x, z)) {
+      if (contact(x, z)) {
         u.speed = 0;
         break;
       }

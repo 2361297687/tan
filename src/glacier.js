@@ -39,13 +39,6 @@ function steepIce(x, z, r) {
   const rim = iceRim(x, z);
   return rim < 4 + r && rim > -rampSpan(z) - r;
 }
-function iceWall(x, z) {
-  const side = iceRim(x, z) > 0 ? 1 : -1;
-  const dx = iceRim(x + 0.3, z) - iceRim(x - 0.3, z),
-    dz = iceRim(x, z + 0.3) - iceRim(x, z - 0.3);
-  const k = side / max(0.001, hypot(dx, dz));
-  return { kind: 'slope', nx: dx * k, nz: dz * k, depth: 0.1 };
-}
 function iceRoad(x, z) {
   const track = 8 * sin(z * 0.031);
   if (z > -80) return min(abs(x - track), abs(z - 64 - 6 * sin(x * 0.04)), abs(abs(x) - 198));

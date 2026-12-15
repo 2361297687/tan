@@ -385,6 +385,12 @@ burntMetal.onBeforeCompile = (s) => {
 function wreckVehicle(u) {
   if (u.wreck) return;
   u.speed = u.kick = 0;
+  if (u.airborne) {
+    u.airborne = false;
+    u.liftSpeed = u.nose = 0;
+    suspension(u, 0);
+    pose(u);
+  }
   if (!u.enemy) return;
   for (const id of zoneIDs) showDamage(u, id, 3);
   u.originals = new Map();
@@ -452,8 +458,7 @@ function ram(u, hit, speed) {
   const factor = resistance[hit.kind];
   if (!factor) return;
   const closing = closingSpeed(hit, speed);
-  const threshold = v ? 3.1 : hit.kind === 'tree' ? 5.3 : 4.1;
-  if (closing < threshold || clock < u.ramUntil || (v && clock < v.ramUntil)) return;
+  if (closing <= impactThreshold || clock < u.ramUntil || (v && clock < v.ramUntil)) return;
   const loss = Math.round(clamp((closing - 2) * 1.45 * factor, 2, 32));
   function dent(unit, nx, nz) {
     unit.ramUntil = clock + 0.8;

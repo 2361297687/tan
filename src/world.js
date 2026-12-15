@@ -1291,12 +1291,12 @@ function routeHeading(u, p) {
   return angle;
 }
 function terrainBlocked(x, z, radius = 2.35) {
-  if (chapter === 2 && steepIce(x, z, radius)) return true;
-  if (chapter === 1 && hypot(x, z) < peakLimit + radius) return true;
+  if (hypot(gradeAt(x, z, 1, 0), gradeAt(x, z, 0, 1)) > maxGrade) return true;
   if (max(abs(x), abs(z)) > extent - radius) return true;
   return nearbySolids(x, z, radius, (o) => {
     const dx = x - o.x,
       dz = z - o.z;
+    if (o.kind === 'rock' && o.rise <= clearance) return false;
     if (!o.w) return dx * dx + dz * dz < (o.r + radius) ** 2;
     return abs(dx * o.c + dz * o.s) < o.w + radius && abs(dz * o.c - dx * o.s) < o.l + radius;
   });

@@ -44,8 +44,28 @@ def check_phone(page):
     page.tap("#mapView")
     assert not page.is_visible("#atlas")
 
-    # Three real touch contacts delivered together, including a drag past the stick boundary.
     x, y = center("#stick")
+    # Hold the left stick through both auto-follow timers, then aim with
+    # a second pointer. A stationary right thumb must keep its world bearing.
+    def hold_turn():
+        assert ev("""() => {
+          const heading = yaw, start = player.angle;
+          for (let i=0; i<28; i++) { clock += .05; steer(.05); }
+          return player.angle < start - .6 && Math.abs(wrap(yaw - heading)) < .0001
+            && Math.abs(wrap(player.bearing - heading)) < .025;
+        }""")
+
+    touch("Start", (x - 34, y))
+    hold_turn()
+    touch("Start", (x - 34, y), (475, 148))
+    touch("Move", (x - 40, y), (530, 148))
+    page.wait_for_function("yaw > .1")
+    hold_turn()
+    touch("Move", (x - 23, y), (475, 148))
+    page.wait_for_function("Math.abs(yaw) < .01")
+    touch("Cancel")
+    ev("reset(); steer(0)")
+    # Three real touch contacts delivered together, including a drag past the stick boundary.
     fire = center("#fire")
     touch("Start", (x, y), (475, 148), fire)
     assert ev("trigger && active && player.wait > 0")
@@ -59,8 +79,9 @@ def check_phone(page):
     assert ev("-.9 < pad.drive && pad.drive < 0 && pad.turn < 0")
     touch("End")
     assert ev("!pad.turn && !pad.drive")
-    # A tap waits for several consecutive frames while software WebGL is drawing.
-    page.tap("#pause", timeout=90000)
+    # Tap directly like the other touch contacts. Waiting for layout stability
+    # across multiple software-rendered frames can exceed the tap timeout.
+    page.touchscreen.tap(*center("#pause"))
     assert ev("mode === 'paused'")
     page.tap("#restart")
     assert ev("!active && !document.pointerLockElement")
@@ -83,8 +104,9 @@ def check_phone(page):
       return b.top >= 0 && b.bottom <= innerHeight && b.left >= 0 && b.right <= innerWidth &&
         el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
     })""")
-    # A tap waits for several consecutive frames while software WebGL is drawing.
-    page.tap("#pause", timeout=90000)
+    # Tap directly like the other touch contacts. Waiting for layout stability
+    # across multiple software-rendered frames can exceed the tap timeout.
+    page.touchscreen.tap(*center("#pause"))
     assert ev("mode === 'paused'")
     page.tap("#leave")
     assert page.is_visible("#home")

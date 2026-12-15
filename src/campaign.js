@@ -263,6 +263,6 @@ function switchMap(level) {
   sun.color.setHex(chapter === 2 ? 0xfff1d8 : 0xffe0a7);
   terrainStyle.value = chapter;
   $('mapTitle').textContent = $('area').textContent = ['松岭山谷', '赤峰平原', '霜脊冰原'][chapter];
-  $('legend').textContent = ['▰ 桥梁', '◎ 陡坡边界', '★ 基地　● 巨炮'][chapter];
+  $('legend').textContent = ['▰ 桥梁', '◎ 火山坡面', '★ 基地　● 巨炮'][chapter];
   $('menuTitle').textContent = $('loadingTitle').textContent;
 }

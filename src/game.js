@@ -19,6 +19,9 @@ let yaw,
   recoil,
   damage,
   aimTime = 0,
+  pendingYaw = 0,
+  edgePan = 0,
+  desiredScopePitch = 0,
   noticeTime = 0,
   trigger = false;
 // Angles are in radians; speeds are per second, independent of rendering FPS.
@@ -245,12 +248,11 @@ function pose(u) {
   // Fit the body to the ground under both tracks. A narrow pit between them
   // must not pull the entire hull down to the lowest point of the bowl.
   let height = onDeck(x, z) ? 1.52 : terrainHeight(x, z);
-  let slopeX = (terrainHeight(x + 2, z) - terrainHeight(x - 2, z)) * 0.25;
-  let slopeZ = (terrainHeight(x, z + 2) - terrainHeight(x, z - 2)) * 0.25;
-  if (onDeck(x, z)) slopeX = slopeZ = 0;
+  const c = cos(angle),
+    s = sin(angle);
+  let forwardGrade = onDeck(x, z) ? 0 : gradeAt(x, z, s, -c, terrainHeight);
+  let rightGrade = onDeck(x, z) ? 0 : gradeAt(x, z, c, s, terrainHeight);
   if (impactTiles.size) {
-    const c = cos(angle),
-      s = sin(angle);
     let right = 0,
       rear = 0;
     for (const w of [-1.57, 1.57])
@@ -262,12 +264,14 @@ function pose(u) {
         right += (offset * w) / (6 * 1.57 ** 2);
         rear += (offset * l) / (4 * 2.1 ** 2);
       }
-    slopeX += right * c - rear * s;
-    slopeZ += right * s + rear * c;
+    rightGrade += right;
+    forwardGrade -= rear;
   }
-  body.position.set(x, height, z);
-  body.rotation.set(-Math.atan(slopeZ), 0, Math.atan(slopeX));
-  body.rotateY(-angle);
+  body.position.set(x, height + u.lift, z);
+  // The moving sun shadow remains visible when the tracks leave the ground.
+  u.contactShadow.visible = !u.airborne && u.lift < 0.12;
+  const tilt = Math.atan(forwardGrade) + u.nose;
+  body.rotation.set(tilt, -angle, Math.atan(rightGrade * cos(tilt)), 'YXZ');
   if (u.enemy) u.turret.rotation.y = angle - u.bearing;
   u.gun.position.z = -1.26 + u.kick * 0.53;
 }
@@ -342,6 +346,12 @@ function reset(nextMode = 'play', story = chapter) {
       ramUntil: 0,
       bloom: 0,
       throttle: 0,
+      slip: 0,
+      crossings: new Set(),
+      lift: 0,
+      liftSpeed: 0,
+      nose: 0,
+      airborne: false,
       wakeTime: 0,
       reverseUntil: 0,
       stuck: 0,
@@ -355,7 +365,7 @@ function reset(nextMode = 'play', story = chapter) {
     u.previousAngle = angle;
     for (const node of [u.modules.left, u.modules.right]) {
       node.lastPrint = null;
-      node.belt.userData.phase.value = 0;
+      node.belt.userData.phase.value = node.userData.spin.value = 0;
     }
     resetArmor(u);
     u.body.visible = true;
@@ -363,7 +373,7 @@ function reset(nextMode = 'play', story = chapter) {
   });
   repairTime = warningUntil = 0;
   $('warning').textContent = '';
-  yaw = 0;
+  yaw = pendingYaw = edgePan = desiredScopePitch = 0;
   pitch = chapter === 2 ? 0.004 : campaign ? 0.066 : 0.145;
   ride = travelPhase = scopePitch = 0;
   boomLength = 1;
@@ -416,6 +426,7 @@ function boom(strength) {
 }
 function stop(state) {
   mode = state;
+  pendingYaw = edgePan = 0;
   repairTime = 0;
   keys.clear();
   pad.cancel();
@@ -475,6 +486,7 @@ $('restart').onclick = (event) => {
 addEventListener('keydown', (e) => {
   if (e.code === 'Tab' && mode === 'play') {
     pad.cancel();
+    pendingYaw = edgePan = 0;
     trigger = false;
     e.preventDefault();
     if (!e.repeat) {
@@ -503,14 +515,16 @@ addEventListener('blur', () => {
   if (mode === 'play') stop('paused');
 });
 document.addEventListener('pointerlockchange', () => {
+  edgePan = 0;
   if (!document.pointerLockElement && mode === 'play') stop('paused');
 });
 function toggleScope() {
+  pendingYaw = edgePan = 0;
   scoped = !scoped;
   if (scoped) {
     // Start looking along the current turret, including any unfinished rotation.
     yaw = player.bearing;
-    scopePitch = -Math.asin(clamp(gunAxis.y, -1, 1));
+    desiredScopePitch = scopePitch = -Math.asin(clamp(gunAxis.y, -1, 1));
   }
   player.body.visible = !scoped;
   aimTime = clock;
@@ -538,33 +552,55 @@ function startFiring() {
 addEventListener('mouseup', (e) => {
   if (!e.sourceCapabilities?.firesTouchEvents && e.button === 0) trigger = false;
 });
-// Limit how far the view can lead the barrel, even if the hull turns underneath it.
-function limitView() {
+// Keep the view close to the turret, but retain motion from fast swipes between
+// frames. Only the relative bearing wraps, so a drag may span several turns.
+function advanceView(dt) {
   const lead = scoped ? 0.075 : 0.44;
-  yaw = player.bearing + clamp(wrap(yaw - player.bearing), -lead, lead);
+  const gap = wrap(yaw - player.bearing);
+  const step = clamp(pendingYaw, min(0, -lead - gap), max(0, lead - gap));
+  pendingYaw -= step;
+  yaw = wrap(yaw + step);
+  if (edgePan && !pendingYaw) {
+    const pan =
+      (edgePan * dt * traverseSpeed * aimFactor[player.wear.gun]) / (scoped ? magnification : 1);
+    yaw = wrap(yaw + clamp(pan, min(0, -lead - gap - step), max(0, lead - gap - step)));
+    aimTime = clock;
+  }
+  if (edgePan || pendingYaw) dirty = true;
   if (scoped) {
     const current = -Math.asin(clamp(gunAxis.y, -1, 1));
-    scopePitch = clamp(scopePitch, current - 0.05, current + 0.05);
+    scopePitch = clamp(desiredScopePitch, current - 0.05, current + 0.05);
   }
 }
+// Locked mouse events are relative. With a free cursor, only genuine mouse
+// pointers may pan at the edge. Touch contacts are owned by touch.js.
 document.addEventListener('mousemove', (e) => {
   if (
-    e.sourceCapabilities?.firesTouchEvents ||
-    !$('atlas').hidden ||
-    mode !== 'play' ||
-    (!document.pointerLockElement && e.target !== $('world'))
+    document.pointerLockElement &&
+    !e.sourceCapabilities?.firesTouchEvents &&
+    $('atlas').hidden &&
+    mode === 'play'
   )
+    lookAround(e.movementX, e.movementY);
+});
+$('world').addEventListener('pointermove', (e) => {
+  if (document.pointerLockElement || e.pointerType !== 'mouse' || !$('atlas').hidden || mode !== 'play')
     return;
+  edgePan = e.clientX < 18 ? -1 : e.clientX >= innerWidth - 18 ? 1 : 0;
   lookAround(e.movementX, e.movementY);
+});
+$('world').addEventListener('pointerleave', (e) => {
+  if (e.pointerType === 'mouse') edgePan = 0;
 });
 function lookAround(dx, dy) {
   dirty = true;
   const scale = (normalSensitivity * aimFactor[player.wear.gun]) / (scoped ? magnification : 1);
-  dy = clamp(dy, -90, 90) * 0.0017 * scale;
-  yaw += clamp(dx, -130, 130) * 0.0026 * scale;
-  if (scoped) scopePitch = clamp(scopePitch + dy, -0.25, 0.18);
+  dy *= 0.0017 * scale;
+  if (dx * pendingYaw < 0) pendingYaw = 0;
+  pendingYaw += dx * 0.0026 * scale;
+  if (scoped) desiredScopePitch = clamp(desiredScopePitch + dy, -0.25, 0.18);
   pitch = clamp(pitch + dy, chapter === 2 ? -0.205 : -0.025, 0.39);
-  limitView();
+  advanceView(0);
   aimTime = clock;
 }
 // Build up drive torque gradually. Reversing has a braking phase before
@@ -591,7 +627,9 @@ function accelerate(u, target, dt) {
 }
 function drive(u, dt) {
   moveVehicle(u, u.speed * dt);
-  updateTreads(u);
+  suspension(u, dt);
+  updateTreads(u, u.slip * 3.6 * dt);
+  if (u.airborne) return;
   if (waterDepth(u.x, u.z) > 0) {
     if (u.hp && abs(u.speed) > 0.5 && distance(player, u) < 80) {
       u.wakeTime -= dt;
@@ -600,7 +638,7 @@ function drive(u, dt) {
         bowSpray(u);
       }
     }
-  } else if (abs(u.speed) > 2 && Math.random() < dt * 12) {
+  } else if ((u.slip || abs(u.speed) > 2) && Math.random() < dt * 12) {
     const p = new V(rand(-1.7, 1.7), 0.34, 2.55).applyMatrix4(u.body.matrixWorld);
     puff(p, 0xbfa783, 1.45, 0.68, 0.28);
   }
@@ -618,8 +656,12 @@ function steer(dt) {
     p,
     turnInput * dt * 1.13 * movement * Math.sqrt(wadingFactor(waterDepth(p.x, p.z))),
   );
-  if (!scoped && clock - aimTime > 0.25) yaw += turn;
-  if (!scoped && clock - aimTime > 1.1 && driveInput > 0 && !turn && abs(wrap(p.angle - yaw)) < 0.55)
+  // Stabilise the view while aiming or steering by touch. Only keyboard
+  // driving without manual aim engages automatic camera follow.
+  const follow = !scoped && !pad.engaged && !edgePan && !pendingYaw && clock - aimTime > 0.25;
+  if (follow) yaw += turn;
+  else p.turret.rotation.y += turn;
+  if (follow && clock - aimTime > 1.1 && driveInput > 0 && !turn && abs(wrap(p.angle - yaw)) < 0.55)
     yaw += wrap(p.angle - yaw) * (1 - Math.exp(-1.45 * dt));
   accelerate(p, driveInput * (driveInput > 0 ? 13 : 8) * movement, dt);
   $('alert').textContent = max(abs(p.x), abs(p.z)) > 970 ? '接近战区边界' : '';
@@ -638,7 +680,7 @@ function steer(dt) {
   pivot.set(0, 0.48, 0);
   p.turret.localToWorld(pivot);
   centerShadows(p.body.position);
-  limitView();
+  advanceView(dt);
   if (scoped) {
     camera.position.copy(pivot);
     camera.rotation.set(-scopePitch + recoil * 0.016, -yaw, 0, 'YXZ');
@@ -652,7 +694,7 @@ function steer(dt) {
   const crossY = (scoped ? 0 : 0.18) + ride * (scoped ? 2.8 : 2.1);
   $('sight').style.top = (1 - crossY) * 50 + '%';
   ray.set(0, crossY, 0.5).unproject(camera).sub(camera.position).normalize();
-  const range = scoped ? 100 : targetRange();
+  const range = scoped ? 100 : max(targetRange(), camera.position.distanceTo(pivot) + 2);
   aim.copy(camera.position).addScaledVector(ray, range);
   trackAim(p, dt);
   if (trigger && !p.wait) shoot(p);

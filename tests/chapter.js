@@ -25,7 +25,10 @@
     'unique enemy models',
   );
   check(
-    ground(0, 22) > 85 && ground(0, 115) > ground(0, 178) + 8 && terrainBlocked(0, 110),
+    ground(0, 22) > 85 &&
+      ground(0, 115) > ground(0, 178) + 8 &&
+      !terrainBlocked(0, 110) &&
+      terrainBlocked(0, 91),
     'mountain relief',
   );
   check(
@@ -53,12 +56,33 @@
   check(guard.alerted && !foes.slice(1).some((e) => e.alerted), 'only struck guard pursues');
   reset();
   Object.assign(player, { x: 0, z: 165, angle: 0, speed: 10 });
-  moveVehicle(player, 72);
+  moveVehicle(player, 100);
+  pose(player);
   check(
-    player.z > peakLimit && player.z < peakLimit + 4 && player.speed === 0,
+    player.z < peakLimit && player.speed === 0 && abs((player.body.rotation.x * 180) / pi - 32) < 0.1,
     'lower slope reachable, upper blocked',
   );
-  moveVehicle(player, -10);
+  const stall = player.z;
+  const track = player.modules.left;
+  drive(player, 0.05);
+  const phase = track.belt.userData.phase.value,
+    spin = track.userData.spin.value;
+  for (let i = 0; i < 20; i++) {
+    accelerate(player, 13, 0.05);
+    drive(player, 0.05);
+  }
+  check(
+    abs(stall - player.z) < 0.002 && player.speed === 0 && player.hp === 100 && player.slip,
+    'held uphill with no creep',
+  );
+  check(
+    phase !== track.belt.userData.phase.value && spin !== track.userData.spin.value,
+    'wheels and tracks spin at stall',
+  );
+  accelerate(player, 0, 0.05);
+  drive(player, 0.05);
+  check(!player.slip, 'release throttle');
+  moveVehicle(player, -22);
   check(player.z > peakLimit + 10, 'reverse downhill');
 
   const speeds = [],

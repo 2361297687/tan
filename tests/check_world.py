@@ -119,7 +119,7 @@ def main():
         page.context.set_offline(True)
         page.goto("http://localhost/index.html")
         result = check_lobby(page, folder)
-        for script in ("world.js", "destruction.js", "impacts.js", "visuals.js", "water.js", "detail.js"):
+        for script in ("world.js", "destruction.js", "impacts.js", "visuals.js", "water.js", "detail.js", "driving.js"):
             result += page.evaluate((folder / script).read_text(encoding="utf-8"))
         browser.close()
     if errors:

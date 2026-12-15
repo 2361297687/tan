@@ -387,6 +387,7 @@ function bake(g, vehicle = false) {
       }
     }
     for (let i = 0; i < p.count; i++) {
+      if (g.userData.spin) (b.axle ??= []).push(...(m.userData.axle ?? [0, 0]));
       b.position.push(p.getX(i), p.getY(i), p.getZ(i));
       b.normal.push(n.getX(i), n.getY(i), n.getZ(i));
       b.color.push(...m.userData.tint.toArray());
@@ -404,7 +405,10 @@ function bake(g, vehicle = false) {
     for (const key in b)
       geo.setAttribute(
         key,
-        new T.Float32BufferAttribute(b[key], key === 'uv' ? 2 : key === 'border' ? 4 : 3),
+        new T.Float32BufferAttribute(
+          b[key],
+          key === 'uv' || key === 'axle' ? 2 : key === 'border' ? 4 : 3,
+        ),
       );
     const mesh = new T.Mesh(geo, mat);
     mesh.castShadow = mesh.receiveShadow = true;
@@ -576,8 +580,9 @@ function vehicleFinish(mesh, id, variant = 0) {
     envMapIntensity: 0.72,
   }));
   const belt = mesh.parent.userData.phase;
+  const spin = mesh.parent.userData.spin;
   const dents = (mesh.userData.dents = Array.from({ length: 3 }, () => new T.Vector4(0, 0, 0, 0)));
-  m.customProgramCacheKey = () => (belt ? 'worn-belt' : 'worn-vehicle');
+  m.customProgramCacheKey = () => (belt ? 'worn-belt' : spin ? 'worn-wheels' : 'worn-vehicle');
 
   m.onBeforeCompile = (shader) => {
     shader.uniforms.livery = {
@@ -607,6 +612,29 @@ function vehicleFinish(mesh, id, variant = 0) {
       vSurface=vec3(uv,position.y);
     `,
       );
+    if (spin) {
+      // Only road wheels have nonzero axle heights. Keep the skirts fixed
+      // while rotating the wheel faces and bolts in the same draw call.
+      shader.uniforms.spin = spin;
+      shader.vertexShader =
+        'uniform float spin; attribute vec2 axle;\n' +
+        shader.vertexShader
+          .replace(
+            '#include <beginnormal_vertex>',
+            `
+            #include <beginnormal_vertex>
+            mat2 roll = mat2(cos(spin), sin(spin), -sin(spin), cos(spin));
+            if (axle.x > 0.0) objectNormal.yz = roll * objectNormal.yz;
+          `,
+          )
+          .replace(
+            '#include <begin_vertex>',
+            `
+            #include <begin_vertex>
+            if (axle.x > 0.0) transformed.yz = axle + roll * (position.yz - axle);
+          `,
+          );
+    }
     if (belt) {
       shader.uniforms.phase = belt;
       shader.vertexShader =
@@ -937,6 +965,7 @@ function copyEnemy(source) {
     modules,
     surfaces,
     label: copies.get(source.label),
+    contactShadow: copies.get(source.contactShadow),
     trim: source.trim.map((g) => copies.get(g)),
   };
 }
@@ -961,12 +990,13 @@ function tank(enemy, variant = 0) {
   );
   shadow.rotation.x = -pi / 2;
   shadow.position.y = 0.14;
-  body.add(shadow);
+  const contactShadow = group(body);
+  contactShadow.add(shadow);
   for (const side of [-1, 1]) {
     const contact = shadow.clone();
     contact.scale.set(0.29, 0.92, 1);
     contact.position.set(side * 1.56, 0.092, 0);
-    body.add(contact);
+    contactShadow.add(contact);
   }
   plate(
     hull,
@@ -986,13 +1016,31 @@ function tank(enemy, variant = 0) {
     const track = s < 0 ? left : right;
     const belt = group(track);
     track.belt = belt;
+    track.userData.spin = { value: 0 };
     belt.userData.phase = { value: 0 };
     box(track, rubber, x, 0.73, 0, 0.76, 1.32, 5.72);
     for (let i = -3; i <= 3; i++) {
       const y = abs(i) === 3 ? 0.82 : 0.62;
-      cyl(track, rubber, x, y, i * 0.9, 0.51, 0.79, 'x');
-      cyl(track, edge, x + s * 0.4, y, i * 0.9, 0.39, 0.08, 'x');
-      cyl(track, dark, x + s * 0.44, y, i * 0.9, 0.21, 0.1, 'x');
+      const z = i * 0.9;
+      const axle = [y, z];
+      cyl(track, rubber, x, y, z, 0.51, 0.79, 'x').userData.axle = axle;
+      cyl(track, edge, x + s * 0.4, y, z, 0.39, 0.08, 'x').userData.axle = axle;
+      cyl(track, dark, x + s * 0.44, y, z, 0.21, 0.1, 'x').userData.axle = axle;
+      for (let j = 0; j < 6; j++) {
+        const a = (j * pi) / 3;
+        cyl(
+          track,
+          0xada996,
+          x + s * 0.45,
+          y + 0.29 * cos(a),
+          z + 0.29 * sin(a),
+          0.044,
+          0.04,
+          'x',
+          metal,
+          6,
+        ).userData.axle = axle;
+      }
     }
     for (let i = -15; i <= 15; i++) {
       let a = (i * pi) / 30;
@@ -1249,7 +1297,7 @@ function tank(enemy, variant = 0) {
     }
   }
   const trim = vehicleTrim(body, turret, enemy);
-  return { body, turret, gun, enemy, modules, surfaces, label, trim, variant };
+  return { body, turret, gun, enemy, modules, surfaces, label, trim, variant, contactShadow };
 }
 
 // Each vehicle owns its material tints. Damage must not recolor other tanks.
@@ -1321,18 +1369,21 @@ function clearPrints() {
   stampIndex = 0;
   prints.count = 0;
 }
-function updateTreads(u) {
+function updateTreads(u, slipTravel = 0) {
   const dx = u.x - u.previousX,
     dz = u.z - u.previousZ;
   const distance = dx * sin(u.angle) - dz * cos(u.angle);
   const turn = u.angle - u.previousAngle;
   for (const s of [-1, 1]) {
     const track = u.modules[s === -1 ? 'left' : 'right'];
-    const travel = distance - s * 1.57 * turn;
+    const travel = distance - s * 1.57 * turn + slipTravel;
+    const spin = track.userData.spin;
+    spin.value = (spin.value - travel / 0.51) % (2 * pi);
     const phase = track.belt.userData.phase;
     // Pad pairs repeat every two links, including when reversing.
     phase.value = (phase.value + travel / 0.69) % (pi / 15);
-    if (u.enemy || track.broken.visible) continue;
+    if (u.airborne) track.lastPrint = null;
+    if (u.enemy || track.broken.visible || u.airborne || slipTravel) continue;
     const x = u.x + s * 1.57 * cos(u.angle),
       z = u.z + s * 1.57 * sin(u.angle);
     const last = track.lastPrint;
