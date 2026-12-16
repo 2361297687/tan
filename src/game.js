@@ -94,7 +94,8 @@ for (const id of zoneIDs) {
 }
 
 function mobility(u) {
-  return [1, 0.8, 0.52, 0][max(u.wear.left, u.wear.right)] * [1, 0.82, 0.56, 0.24][u.wear.engine];
+  const slow = chapter === 3 && u === player && titan?.slow > 0 ? 0.42 : 1;
+  return slow * [1, 0.8, 0.52, 0][max(u.wear.left, u.wear.right)] * [1, 0.82, 0.56, 0.24][u.wear.engine];
 }
 function resetArmor(u) {
   u.wear = {};
@@ -306,29 +307,33 @@ function reset(nextMode = 'play', story = chapter) {
   clearBattle();
   switchMap(story);
   if (chapter === 2) resetFort();
-  initializeRoutes();
+  if (chapter === 3) resetTitan();
+  if (chapter !== 3) initializeRoutes();
   navGoal = -1;
   const variant = campaign ? 0 : deployment.variant;
   player = fleet[variant] ??= tank(false, variant);
   const starts =
-    chapter === 2
-      ? iceStarts
-      : campaign
-        ? chapterStarts
-        : [
-            [deployment.x, deployment.z, 0],
-            [-14, -44, 2.8],
-            [22, 35, -1.9],
-            [-141, 106, 1],
-            [355, -158, -2.8],
-            [-360, -275, 2.2],
-            [648, 392, -1.1],
-            [-625, 560, 0.35],
-            [70, -735, 2.94],
-            [765, -632, -2.1],
-            [-585, -722, 2.45],
-          ];
-  foes.push(...(campaign ? storyEnemies(starts.length - 1) : customEnemies(deployment.count)));
+    chapter === 3
+      ? [[0, 195, 0]]
+      : chapter === 2
+        ? iceStarts
+        : campaign
+          ? chapterStarts
+          : [
+              [deployment.x, deployment.z, 0],
+              [-14, -44, 2.8],
+              [22, 35, -1.9],
+              [-141, 106, 1],
+              [355, -158, -2.8],
+              [-360, -275, 2.2],
+              [648, 392, -1.1],
+              [-625, 560, 0.35],
+              [70, -735, 2.94],
+              [765, -632, -2.1],
+              [-585, -722, 2.45],
+            ];
+  if (chapter !== 3)
+    foes.push(...(campaign ? storyEnemies(starts.length - 1) : customEnemies(deployment.count)));
   units.push(player, ...foes);
   units.forEach((u, i) => {
     const [sx, sz, angle] = starts[i];
@@ -374,7 +379,7 @@ function reset(nextMode = 'play', story = chapter) {
   repairTime = warningUntil = 0;
   $('warning').textContent = '';
   yaw = pendingYaw = edgePan = desiredScopePitch = 0;
-  pitch = chapter === 2 ? 0.004 : campaign ? 0.066 : 0.145;
+  pitch = chapter === 3 ? 0.016 : chapter === 2 ? 0.004 : campaign ? 0.066 : 0.145;
   ride = travelPhase = scopePitch = 0;
   boomLength = 1;
   scoped = false;
@@ -435,14 +440,30 @@ function stop(state) {
   audio?.suspend();
   if (document.pointerLockElement) document.exitPointerLock();
   $('menu').hidden = false;
-  $('nextChapter').hidden = !(chapter === 1 && state === 'victory');
+  $('nextChapter').hidden = !((chapter === 1 || chapter === 2) && state === 'victory');
   $('resume').hidden = state !== 'paused';
   $('headline').textContent = {
     paused: '战斗暂停',
-    victory: chapter === 2 ? '冲锋陷阵 · 通关' : campaign ? '初露锋芒 · 通关' : '山谷已占领',
+    victory:
+      chapter === 3
+        ? '首脑风暴 · 通关'
+        : chapter === 2
+          ? '冲锋陷阵 · 通关'
+          : campaign
+            ? '初露锋芒 · 通关'
+            : '山谷已占领',
     defeat: '战车被击毁',
   }[state];
   $('debrief').hidden = !campaign;
+  if (chapter === 3) {
+    $('debrief').textContent =
+      state === 'victory'
+        ? '镇岳已倒下。电台里终于传来了车队的呼叫，风鸣平原恢复通行。'
+        : '摧毁镇岳。击毁一条腿即可阻止升空，屏障期间瞄准驾驶舱。';
+    $('result').textContent =
+      '机甲剩余耐久 ' + titan.hp + ' / ' + titanLife + '　 ·　整车耐久 ' + player.hp + '%';
+    return;
+  }
   $('debrief').textContent =
     chapter === 2
       ? state === 'victory'
@@ -598,8 +619,8 @@ function lookAround(dx, dy) {
   dy *= 0.0017 * scale;
   if (dx * pendingYaw < 0) pendingYaw = 0;
   pendingYaw += dx * 0.0026 * scale;
-  if (scoped) desiredScopePitch = clamp(desiredScopePitch + dy, -0.25, 0.18);
-  pitch = clamp(pitch + dy, chapter === 2 ? -0.205 : -0.025, 0.39);
+  if (scoped) desiredScopePitch = clamp(desiredScopePitch + dy, chapter === 3 ? -1.44 : -0.25, 0.18);
+  pitch = clamp(pitch + dy, chapter === 3 ? -1.31 : chapter === 2 ? -0.205 : -0.025, 0.39);
   advanceView(0);
   aimTime = clock;
 }
@@ -668,6 +689,7 @@ function steer(dt) {
   const oldX = p.x,
     oldZ = p.z,
     oldHeight = p.body.position.y;
+  if (chapter === 3) landingPush(dt);
   drive(p, dt);
   pose(p);
   const moved = hypot(p.x - oldX, p.z - oldZ);
@@ -733,7 +755,7 @@ function trackAim(p, dt) {
   const horizontal = hypot(temp.x, temp.z);
   const slew = traverseSpeed * rotationFactor[p.wear.turret];
   const turn = wrap(atan2(-temp.x, -temp.z) - p.turret.rotation.y);
-  const lift = clamp(atan2(temp.y, horizontal), -0.2, 0.29) - p.gun.rotation.x;
+  const lift = clamp(atan2(temp.y, horizontal), -0.2, chapter === 3 ? 1.46 : 0.29) - p.gun.rotation.x;
   p.turret.rotation.y += clamp(turn, -slew * dt, slew * dt);
   p.gun.rotation.x += clamp(lift, -elevationSpeed * dt, elevationSpeed * dt);
   // Keep rendering until the gun settles even before the first drive or shot.
@@ -950,21 +972,26 @@ const streakMaterial = new T.MeshBasicMaterial({
   depthWrite: false,
   blending: T.AdditiveBlending,
 });
+function spawnRound(u, from, velocity) {
+  const m = new T.Mesh(orb, tracer);
+  m.position.copy(from);
+  scene.add(m);
+  const trail = new T.Mesh(streakGeometry, streakMaterial);
+  trail.visible = false;
+  m.add(trail);
+  const round = { m, velocity, u, left: 245, trail };
+  rounds.push(round);
+  return round;
+}
 function shoot(u, target) {
   if (!u.hp || u.wear.gun === 3 || u.wait > 0) return;
   u.wait = u.enemy ? rand(5.5, 8) : cooldown;
   u.kick = 1;
   const from = u.gun.localToWorld(new V(0, 0, -0.5)),
     tip = u.gun.localToWorld(new V(0, 0, -5.8));
-  const m = new T.Mesh(orb, tracer);
-  m.position.copy(from);
-  scene.add(m);
   const dir = u.enemy ? target.clone().sub(from).normalize() : gunAxis.clone();
   const velocity = scatterShot(u, dir).multiplyScalar(u.profile?.shotSpeed ?? (u.enemy ? 64 : 112));
-  const trail = new T.Mesh(streakGeometry, streakMaterial);
-  trail.visible = false;
-  m.add(trail);
-  rounds.push({ m, velocity, u, left: 245, trail });
+  spawnRound(u, from, velocity);
   u.bloom = min(1.6, u.bloom + 1);
   puff(tip, 0xff9e24, 5, 0.16, 1, true);
   puff(tip, 0xffe3a0, 3, 0.11, 1, true);
@@ -1072,6 +1099,13 @@ function advanceRound(r, dt) {
       if (r.left <= 1e-6) return true;
       continue;
     }
+    if (r.spray) {
+      if (vehicle && !land) titanDamage(3, '扫射');
+      burstSparks(p, upAxis, 8, 5);
+      puff(p, 0xffae60, 1.1, 0.18, 0.86, true);
+      dustCloud(p, 0xb19478, 2, 0.65);
+      return true;
+    }
     if (!land) {
       if (vehicle) {
         if (r.u === player && vehicle.profile) vehicle.alerted = true;
@@ -1086,6 +1120,7 @@ function advanceRound(r, dt) {
         );
       } else {
         const o = result.object;
+        if (o.kind === 'titan' && r.u === player) hitTitan(result.titanPart, p);
         if (o.kind === 'fort' && r.u === player) hitFort(o, p);
         if (o.kind === 'house') damageHouse(o, p);
         if (o.kind === 'tree') topple(o, dir.x, dir.z);
@@ -1168,7 +1203,7 @@ function advanceVisuals(dt) {
 function advanceShots(dt) {
   for (let i = rounds.length - 1; i >= 0; i--) {
     const r = rounds[i];
-    if (!advanceRound(r, dt)) {
+    if (!r.cancelled && !advanceRound(r, dt)) {
       if (!r.throughWater)
         puff(r.m.position, 0xffbb44, r.heavy ? 3.8 : 0.8, r.heavy ? 0.32 : 0.1, 1, true);
       continue;
@@ -1177,7 +1212,12 @@ function advanceShots(dt) {
     rounds.splice(i, 1);
   }
   if (mode !== 'play') return;
-  const cleared = chapter === 2 ? fortCount() === 3 : !foes.some((e) => e.hp);
+  const cleared =
+    chapter === 3
+      ? titan.phase === 'fallen'
+      : chapter === 2
+        ? fortCount() === 3
+        : !foes.some((e) => e.hp);
   if (!player.hp || cleared) stop(player.hp ? 'victory' : 'defeat');
 }
 const compass = $('compass').getContext('2d'),
@@ -1270,6 +1310,7 @@ function instruments() {
     r.restore();
   }
   if (chapter === 2) fortRadar(r);
+  if (chapter === 3) titanRadar(r);
   r.rotate(player.angle - yaw);
   r.beginPath();
   r.moveTo(0, -21);
@@ -1368,6 +1409,7 @@ function drawAtlas() {
       m.restore();
     }
   if (chapter === 2) fortAtlas(m);
+  if (chapter === 3) titanAtlas(m);
   m.translate(500 + player.x / 2, 500 + player.z / 2);
   m.rotate(yaw);
   m.fillStyle = '#ffde5e3d';
@@ -1390,15 +1432,18 @@ function drawAtlas() {
 function hud() {
   if (!$('atlas').hidden) drawAtlas();
   instruments();
-  if (chapter === 2) fortHud();
-  const alive = foes.filter((u) => u.hp).length;
-  $('countLabel').textContent = chapter === 2 ? '目标' : campaign ? '已击毁' : '剩余敌军';
-  $('remaining').textContent =
-    chapter === 2
-      ? fortCount() + '/3'
-      : campaign
-        ? foes.length - alive + '/' + foes.length
-        : String(alive).padStart(2, '0');
+  if (chapter === 3) titanHud();
+  else if (chapter === 2) {
+    fortHud();
+    $('countLabel').textContent = '目标';
+    $('remaining').textContent = fortCount() + '/3';
+  } else {
+    const alive = foes.filter((u) => u.hp).length;
+    $('countLabel').textContent = campaign ? '已击毁' : '剩余敌军';
+    $('remaining').textContent = campaign
+      ? foes.length - alive + '/' + foes.length
+      : String(alive).padStart(2, '0');
+  }
   $('hp').textContent = player.hp;
   $('health').style.width = player.hp + '%';
   $('health').style.backgroundColor = player.hp > 30 ? '' : '#ff6044';
@@ -1486,6 +1531,7 @@ function drawBattle(dt) {
   }
   if (chapter === 1) summit.animate(clock);
   if (chapter === 2) updateFort(dt);
+  if (chapter === 3) updateTitan(dt);
   if (
     active &&
     (!campaign || foes.some((e) => e.hp && (e.alerted || distance(player, e) <= alertRadius)))

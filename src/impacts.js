@@ -16,7 +16,7 @@ function craterAt(x, z, marks = impactTiles.get(tileKey(tileIndex(x), tileIndex(
       dz = z - mark.z;
     const scale = mark.scale || 1;
     if (abs(dx) > craterRadius * scale || abs(dz) > craterRadius * scale) continue;
-    if (scale > 1) floor = -1.85;
+    if (scale > 1) floor = min(floor, -mark.depth);
     const rough = sin(4.2 * x + 1.7 * z) * cos(4.6 * z - 2.5 * x);
     const r = (hypot(dx, dz) * (1 + 0.055 * rough)) / scale;
     const bowl = 1 - smooth(0.1, 2.23, r);
@@ -43,7 +43,7 @@ function terrainAxis(center, steps, marks, axis, level) {
   }
   return [...points].sort((a, b) => a - b);
 }
-function excavate(p, heavy = false) {
+function excavate(p, heavy = false, laser = false) {
   if (
     (chapter === 1 && hypot(p.x, p.z) < peakLimit) ||
     onDeck(p.x, p.z) ||
@@ -54,10 +54,13 @@ function excavate(p, heavy = false) {
   const old = impactTiles
     .get(tileKey(tileIndex(p.x), tileIndex(p.z)))
     ?.find((m) => hypot(m.x - p.x, m.z - p.z) < 0.46);
-  if (old && old.depth >= (heavy ? 1.85 : 1.15)) return;
+  if (old && old.depth >= (laser ? 4.6 : heavy ? 1.85 : 1.15)) return;
   const mark = old || { x: p.x, z: p.z, depth: 0.72 };
   if (old) mark.depth = min(1.15, old.depth + 0.32);
-  if (heavy) {
+  if (laser) {
+    mark.scale = 5;
+    mark.depth = 4.6;
+  } else if (heavy) {
     mark.scale = 2.34;
     mark.depth = 1.85;
   }
@@ -206,6 +209,7 @@ function scarStone(o, point, normal, heavy) {
   geo.setIndex(triangles);
   const m = new T.Mesh(geo, scarMaterial);
   scene.add(m);
+  m.userData.rock = o;
   stoneScars.push(m);
   if (stoneScars.length > 64) dropScar(stoneScars.shift());
 }
@@ -549,7 +553,7 @@ function projectileBurst(p, dir, object, normal, heavy = false) {
     ejectChips(p, n, 27, object.ice ? 'ice' : 'rock', 5.4);
     dustCloud(p, object.ice ? 0xb8f3ff : 0xb1a899, 7, 1.45);
     burstSparks(p, n, 11, 6);
-  } else if (['vehicle', 'wreck', 'rail', 'fort'].includes(kind)) {
+  } else if (['vehicle', 'wreck', 'rail', 'fort', 'titan'].includes(kind)) {
     burstSparks(p, n, 78, 12.4);
     ejectChips(p, n, 17, 'metal', 5.6);
     puff(p, 0xffce71, 3.65, 0.18, 0.96, true);

@@ -13,6 +13,7 @@ const crossing = (x) => clamp(Math.round(x / 360), -2, 2) * 360;
 const roadBend = (z) => smooth(63, 131, abs(z)) * (16 * sin(z * 0.026) + 7 * sin(z * 0.049));
 const sideBend = (x) => 16 * sin(x * 0.018) + 9 * cos(x * 0.032);
 function roadDistance(x, z) {
+  if (chapter === 3) return titanRoad(x, z);
   if (chapter === 2) return iceRoad(x, z);
   if (campaign) return ringRoad(x, z);
   const dx = abs(x - roadBend(z) - crossing(x - roadBend(z)));
@@ -20,6 +21,7 @@ function roadDistance(x, z) {
   return dx < dz ? -dx : dz;
 }
 function terrainHeight(x, z) {
+  if (chapter === 3) return meadowHeight(x, z);
   if (chapter === 2) return glacierHeight(x, z);
   if (campaign) return plainHeight(x, z);
   const bank = abs(z - river(x));
@@ -60,6 +62,7 @@ function forestDensity(x, z) {
   if (campaign) {
     const r = hypot(x, z);
     const grove = 0.22 + 0.23 * sin(x * 0.034 + z * 0.026) + 0.28 * cos(z * 0.047 - x * 0.014);
+    if (chapter === 3) return smooth(35, 105, r) * clamp(grove, 0.09, 0.56);
     return smooth(146, 216, r) * clamp(grove, 0.11, 0.72);
   }
   return clamp(
@@ -886,6 +889,11 @@ function loadTile(ix, iz, level) {
     const { x, z, r, kind } = o,
       y = terrainHeight(x, z);
     if (kind === 'rock') {
+      if (chapter === 3) {
+        const rock = o.collider;
+        rock.binding = { index: stones.length, shade: !level ? shades.length : -1 };
+        bindings.push(rock);
+      }
       (o.ice ? ice : stones).push([o.matrix]);
     } else {
       const root = group(g, x, y - 0.84, z);
@@ -907,10 +915,17 @@ function loadTile(ix, iz, level) {
       shades.push([dummy.matrix.clone()]);
     }
   }
-  batch(g, rocks[level === 2 ? 1 : 0], rockMat, stones, !level);
+  const stoneBatch = batch(g, rocks[level === 2 ? 1 : 0], rockMat, stones, !level);
   if (ice.length) batch(g, rocks[level === 2 ? 1 : 0], iceMaterial, ice, !level);
   renderForest(g, ix, iz, level, shades);
-  batch(g, shadePlane, shadeMat, shades, false);
+  const shadeBatch = batch(g, shadePlane, shadeMat, shades, false);
+  if (chapter === 3)
+    for (const rock of bindings)
+      if (rock.kind === 'rock') {
+        const b = rock.binding;
+        Object.assign(b, { stoneBatch, shadeBatch, shadow: shades[b.shade]?.[0] });
+        if (rock.down) syncCrushedRock(rock);
+      }
   const cells = [];
   for (let dx = -40; dx <= 40; dx += grassCellSize)
     for (let dz = -40; dz <= 40; dz += grassCellSize) {
@@ -971,7 +986,7 @@ function growGrass(x, z) {
     const px = x + roll(-10, 10),
       pz = z + roll(-10, 10);
     if (
-      (campaign ? hypot(px, pz) < 133 : abs(pz - river(px)) < 21) ||
+      (campaign ? chapter === 1 && hypot(px, pz) < 133 : abs(pz - river(px)) < 21) ||
       abs(roadDistance(px, pz)) < roll(3.9, 5.6)
     )
       continue;
@@ -1317,7 +1332,7 @@ function atlasBase() {
       if (chapter === 2) {
         c.fillStyle =
           h <= waterY ? '#207896' : h < 1 ? '#80bdcb' : 'hsl(201,26%,' + clamp(light + 19, 32, 83) + '%)';
-      } else if (campaign && hypot(a, b) < 158) {
+      } else if (chapter === 1 && hypot(a, b) < 158) {
         const v = clamp(50 - 0.28 * h + (h - terrainHeight(a - 5, b - 5)) * 2, 13, 62);
         c.fillStyle = 'hsl(25,19%,' + v + '%)';
       } else c.fillStyle = 'hsl(' + (85 + woods * 58 - h) + ',20%,' + light + '%)';
@@ -1333,6 +1348,7 @@ function atlasBase() {
     c.stroke();
   }
   if (chapter === 2) glacierAtlas(c);
+  else if (chapter === 3) titanMap(c, stroke);
   else if (campaign) chapterMap(c);
   else {
     stroke((x) => [x, river(x)], '#76bfcd', 42);

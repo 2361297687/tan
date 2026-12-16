@@ -58,22 +58,34 @@ function locateSpawn(x, z, blocked) {
     '摧毁 <em>2</em> 座巨炮，再摧毁基地',
     '进入巨炮 250 米内就会遭到持续轰击。正面是绝壁，可绕到北侧缓坡登顶。守军在 120 米内或受击后追击，无需全歼。',
   ];
+  const third = [
+    '第三关　 /　 风鸣平原',
+    '首脑风暴',
+    '穿过冰峡后，护送车队的电台里只剩下有节奏的低鸣。前方的麦田里，两座信号塔同时转过了头。那是机甲「镇岳」背上的激光阵列。',
+    '摧毁重型机甲 <em>镇岳</em>',
+    '靠近至 150 米后机甲苏醒。击毁任一机械腿可阻止起飞，双腿尽毁后机甲无法追击。腿部伤害计入总耐久。',
+  ];
   function chooseChapter(index) {
     selected = index;
     const ice = index === 2;
-    $('chapter1').setAttribute('aria-pressed', String(!ice));
+    $('chapter1').setAttribute('aria-pressed', String(index === 1));
     $('chapter2').setAttribute('aria-pressed', String(ice));
+    $('chapter3').setAttribute('aria-pressed', String(index === 3));
+    $('titanIntel').hidden = index !== 3;
+    document.querySelector('.roster').hidden = index === 3;
     const image = $('chapterImage');
-    image.src = ice ? image.dataset.secondSrc : image.dataset.firstSrc;
-    chapterText.forEach((el, i) => (el.innerHTML = (ice ? second : first)[i]));
+    image.src = [image.dataset.firstSrc, image.dataset.secondSrc, image.dataset.thirdSrc][index - 1];
+    chapterText.forEach((el, i) => (el.innerHTML = [first, second, third][index - 1][i]));
     for (const label of document.querySelectorAll('.roster i')) label.textContent = ice ? '× 2' : '× 4';
   }
   $('chapter1').onclick = () => chooseChapter(1);
   $('chapter2').onclick = () => chooseChapter(2);
+  $('chapter3').onclick = () => chooseChapter(3);
   $('nextChapter').onclick = () => {
+    const next = chapter + 1;
     leaveBattle();
     screen('config');
-    chooseChapter(2);
+    chooseChapter(next);
     selectMode(true);
   };
   function screen(next) {
@@ -214,6 +226,7 @@ function locateSpawn(x, z, blocked) {
     const scripts = document.querySelectorAll('script[data-game-src]');
     for (const source of scripts) {
       if (source.dataset.gameSrc === 'glacier.js' && level !== 2) continue;
+      if (source.dataset.gameSrc === 'titan.js' && level !== 3) continue;
       const script = document.createElement('script');
       // Classic script execution errors are reported on window, not by append().
       const failed = (event) => {
@@ -270,19 +283,22 @@ function locateSpawn(x, z, blocked) {
     $('retry').hidden = true;
     const card = cards[story ? 0 : deployment.variant];
     const level = story ? selected : 0;
-    const area = ['松岭山谷', '赤峰平原', '霜脊冰原'][level];
+    const area = ['松岭山谷', '赤峰平原', '霜脊冰原', '风鸣平原'][level];
     $('loadingTitle').textContent = [
       'IRON FRONT　 /　 松岭山谷',
       '第一关　 /　 初露锋芒',
       '第二关　 /　 冲锋陷阵',
+      '第三关　 /　 首脑风暴',
     ][level];
     const name = card.querySelector('b').textContent + '-' + card.querySelector('small').textContent;
     $('vehicleName').textContent = name;
     $('mission').textContent =
       name +
-      (level === 2
-        ? '　/　守军 6 辆 · 巨炮 2 座'
-        : '　/　敌军 ' + (story ? 12 : deployment.count) + ' 辆');
+      (level === 3
+        ? '　/　重型机甲 · 镇岳'
+        : level === 2
+          ? '　/　守军 6 辆 · 巨炮 2 座'
+          : '　/　敌军 ' + (story ? 12 : deployment.count) + ' 辆');
     try {
       await progress(4, '准备战场资源');
       await frame();

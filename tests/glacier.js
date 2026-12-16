@@ -171,5 +171,9 @@
   applyHit(player, 'hull', 500);
   advanceShots(0);
   check(mode === 'defeat', 'defeat');
+  reset();
+  for (const o of fortTargets) for (let j = 0; j < 6; j++) hitFort(o, o.root.position);
+  advanceShots(0);
+  check(mode === 'victory' && !$('nextChapter').hidden, 'route to chapter three');
   return count;
 };

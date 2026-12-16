@@ -83,7 +83,9 @@ function indexLandObjects() {
           rise,
           vertices.getX(i) * m[1] + vertices.getY(i) * m[5] + vertices.getZ(i) * m[9] - 0.22,
         );
-      register({ ...o, rise, r: o.r * 1.06 });
+      const rock = { ...o, rise, r: o.r * 1.06 };
+      if (chapter === 3) o.collider = rock;
+      register(rock);
     } else {
       o.collider = {
         ...footprint(o.x, o.z, -o.angle, 5.1, 3.62, 'house'),
@@ -266,6 +268,10 @@ function vehicleContact(u, x, z, angle = u.angle, driving = false) {
       nz: dx > dz ? 0 : -Math.sign(z),
       depth: max(dx, dz),
     };
+  if (chapter === 3 && driving && titan.altitude < 4 && titan.hp) {
+    const contact = roundContact(a, titan);
+    if (contact && distance({ x, z }, titan) <= distance(u, titan)) return contact;
+  }
   let hit = null;
   nearbySolids(x, z, a.r, (o) => {
     if (driving && o.kind === 'rock' && (o.rise <= clearance || u.crossings.has(o))) return;
@@ -299,6 +305,7 @@ const contactText = {
   slope: '坡度过陡，无法继续攀爬',
   house: '碰到房屋',
   fort: '碰到阵地工事',
+  titan: '碰到机甲',
   tree: '碰到树干',
   rail: '碰到桥栏',
   rock: '碰到岩石',
@@ -527,6 +534,14 @@ function sceneRange(from, dir, limit, result, ignore) {
       d = t;
       nearest = candidate;
       if (result) result.normal = normal;
+    }
+  }
+  if (chapter === 3 && ignore !== titan) {
+    const hit = titanContact(from, dir, d);
+    if (hit) {
+      candidate = titan;
+      accept(hit.distance, hit.face.normal.clone().transformDirection(hit.object.matrixWorld));
+      if (result) result.titanPart = hit.object.userData.part;
     }
   }
   const seen = new Set();

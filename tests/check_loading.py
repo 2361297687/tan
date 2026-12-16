@@ -35,6 +35,13 @@ def check_loading(page):
     story.add("assets/glacier.webp")
     assert requests == home | story, requests
     assert page.evaluate("typeof iceStarts === 'undefined' && typeof THREE === 'undefined'")
+    page.click("#chapter3")
+    page.wait_for_function("$('chapterImage').complete && $('chapterImage').naturalWidth")
+    story.add("assets/titan.webp")
+    assert requests == home | story, requests
+    assert page.is_visible("#titanIntel") and not page.is_visible(".roster")
+    assert page.locator(".chapters [aria-pressed=true]").count() == 1
+    assert page.evaluate("typeof titan === 'undefined' && typeof THREE === 'undefined'")
     page.click("#customTab")
     page.wait_for_function("Array.from(document.images).every(img => img.naturalWidth)")
     custom = {"assets/valley.webp", "assets/spawn.png", *(f"assets/model{i}.webp" for i in range(3))}
@@ -44,7 +51,7 @@ def check_loading(page):
     page.wait_for_function("typeof reliefMap !== 'undefined' && !!reliefMap", timeout=60000)
     assert {"assets/three.min.js", "assets/armor.jpg", "world.js", "scene.js"} <= requests
     assert page.evaluate("!campaign && !summit && !chapterFleet && reserve.length === deployment.count")
-    assert "glacier.js" not in requests
+    assert {"glacier.js", "titan.js"}.isdisjoint(requests)
 
 
 def check_preview(page, export):

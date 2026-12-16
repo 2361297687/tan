@@ -231,6 +231,7 @@ function unloadMap() {
     summit = null;
   }
   if (chapter === 2) disposeGlacier();
+  if (chapter === 3) disposeTitan();
   chapter = 0;
   reliefMap = villages = null;
   campaign = false;
@@ -243,7 +244,9 @@ function switchMap(level) {
   chapter = level;
   campaign = chapter !== 0;
   villages = campaign ? outposts : valleyVillages;
-  if (chapter === 2) {
+  if (chapter === 3) {
+    titanScenery();
+  } else if (chapter === 2) {
     villages = iceVillages;
     glacierScenery();
   } else if (campaign) {
@@ -261,8 +264,10 @@ function switchMap(level) {
   scene.fog.density = chapter === 2 ? 0.00235 : campaign ? 0.0038 : 0.0059;
   scene.fog.color.setHex(chapter === 2 ? 0xc1d9e7 : 0xb1bfca);
   sun.color.setHex(chapter === 2 ? 0xfff1d8 : 0xffe0a7);
-  terrainStyle.value = chapter;
-  $('mapTitle').textContent = $('area').textContent = ['松岭山谷', '赤峰平原', '霜脊冰原'][chapter];
-  $('legend').textContent = ['▰ 桥梁', '◎ 火山坡面', '★ 基地　● 巨炮'][chapter];
+  terrainStyle.value = chapter === 3 ? 0 : chapter;
+  $('mapTitle').textContent = $('area').textContent = ['松岭山谷', '赤峰平原', '霜脊冰原', '风鸣平原'][
+    chapter
+  ];
+  $('legend').textContent = ['▰ 桥梁', '◎ 火山坡面', '★ 基地　● 巨炮', '◆ 镇岳　◎ 警戒范围'][chapter];
   $('menuTitle').textContent = $('loadingTitle').textContent;
 }

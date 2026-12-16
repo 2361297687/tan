@@ -6,6 +6,7 @@ const altered = new Set(),
   movingTrees = new Set(),
   debris = [];
 function refreshRoads(o) {
+  if (chapter === 3) return; // No ground patrols on the boss map.
   for (let dx = -3; dx <= 3; dx++)
     for (let dz = -3; dz <= 3; dz++) {
       const i = cellAt(o.x + dx * navStep, o.z + dz * navStep);
@@ -199,6 +200,7 @@ function syncHouse(o) {
   if (!o.binding) return;
   const { root, level } = o.binding;
   root.clear();
+  if (chapter === 3) root.position.y = ground(o.x, o.z) - 0.84;
   // The final rubble mat follows the local hillside instead of floating on the downhill edge.
   root.rotation.set(0, -atan2(o.s, o.c), 0);
   if (o.down) {
@@ -445,6 +447,7 @@ function closingSpeed(hit, speed) {
 // drives both the collision threshold and the severity of the impact.
 const resistance = {
   fort: 1.1,
+  titan: 1.1,
   rock: 1.13,
   house: 0.92,
   rail: 0.83,
